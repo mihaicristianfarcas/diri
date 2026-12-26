@@ -6256,6 +6256,8 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh)
 					case g_app.settings_tab == .General && settings_general_click(&g_app, g_vp, ev.x, ev.y): // settings_simple.odin
 						set_g = compute_settings_geom(&g_app, width, height)
+					case g_set_gen.back_r.w > 0 && rect_contains(g_set_gen.back_r, ev.x, ev.y) && settings_page_click(&g_app, ev.x, ev.y):
+						set_g = compute_settings_geom(&g_app, width, height)
 					case scrolls && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(g_vp, ev.x, ev.y):
 						// The title: rows scrolled under it don't take the click.
 					case scrolls && scroll_area_pointer_down(&g_app.settings_scroll, g_vp, ev.x, ev.y):

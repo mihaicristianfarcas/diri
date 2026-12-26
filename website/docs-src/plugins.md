@@ -5,7 +5,7 @@ lead: A plugin can add a tab to Diri, and give your agents new skills and tools.
 ---
 ## The two that come with Diri
 
-- **Pull requests** shows open pull requests, CI checks and review comments for the project. Click a failing check or review comment to send it straight to the agent beside it.
+- **GitHub inbox** shows your unread GitHub notifications with filters for issues and direct mentions, one-click per-org or per-repo muting, and handoff straight to the agent beside it.
 - **Create a plugin** gives every agent a skill (`/create-plugin:create-plugin`) to scaffold, build and live-reload new plugins right from a chat.
 
 To open a plugin tab, press <kbd>⌘</kbd><kbd>K</kbd> and type its name, or click it in **Settings › Plugins**. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> puts it beside the chat you are in. A plugin's tab is like any other: you can split it, move it and find it again after a restart. It shows the project it is in, or the project of the chat beside it.

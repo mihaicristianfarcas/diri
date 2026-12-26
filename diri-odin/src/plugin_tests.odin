@@ -513,7 +513,7 @@ test_plugin_install :: proc(t: ^testing.T) {
 
 	testing.expect(t, plugin_remove("copied") && !os.exists(e.install_dir), "removing a copy deletes it")
 	plugins_ensure_builtins()
-	testing.expect(t, !plugin_remove("pull-requests"), "Diri's own can only be turned off")
+	testing.expect(t, !plugin_remove("github-inbox"), "Diri's own can only be turned off")
 	testing.expect(t, !plugin_remove("create-plugin"), "Diri's own can only be turned off")
 
 	// What no plugin can have in it.
@@ -1081,13 +1081,14 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 	// Retired built-ins from older versions are cleaned up while user plugins stay intact.
 	_ = os.make_directory_all(plugins_root_dir())
 	_ = os.write_entire_file_from_string(pjoin(plugins_root_dir(), "lock.json"),
-		`{"version":1,"plugins":[{"id":"agenda","name":"Today's agenda","version":"1.0.0","source":"builtin","approved":true,"enabled":true}]}`)
+		`{"version":1,"plugins":[{"id":"agenda","name":"Today's agenda","version":"1.0.0","source":"builtin","approved":true,"enabled":true},{"id":"pull-requests","name":"Pull requests","version":"1.0.0","source":"builtin","approved":true,"enabled":true}]}`)
 	plugins_ensure_builtins()
 	{
 		lf := plugin_lock_load()
 		defer plugin_lockfile_destroy(&lf)
-		testing.expect(t, plugin_lock_find(&lf, "agenda") < 0, "retired builtin removed")
-		testing.expect(t, plugin_lock_find(&lf, "pull-requests") >= 0, "pull-requests installed")
+		testing.expect(t, plugin_lock_find(&lf, "agenda") < 0, "retired agenda removed")
+		testing.expect(t, plugin_lock_find(&lf, "pull-requests") < 0, "retired pull-requests removed")
+		testing.expect(t, plugin_lock_find(&lf, "github-inbox") >= 0, "github-inbox installed")
 		cp_idx := plugin_lock_find(&lf, "create-plugin")
 		if testing.expect(t, cp_idx >= 0, "create-plugin installed") {
 			testing.expect(t, !lf.entries[cp_idx].has_tab && lf.entries[cp_idx].approved && lf.entries[cp_idx].enabled)
@@ -1102,69 +1103,98 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 		testing.expect(t, found && strings.contains(cmd.path, "SKILL.md"), "create-plugin skill exposed")
 	}
 
-	// Fake `gh` in a scratch bin dir so Pull requests renders real PRs, checks, and comments offline.
+	// Fake `gh` in a scratch bin dir so GitHub inbox renders notifications, issues, and comments offline.
 	when ODIN_OS != .Windows {
 		fake_bin := pjoin(b.home, "fake-bin")
 		_ = os.make_directory_all(fake_bin)
 		fake_gh := pjoin(fake_bin, "gh")
 		_ = os.write_entire_file_from_string(fake_gh, `#!/bin/sh
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
+if [ "$1" = "api" ]; then
+  case "$2" in
+    notifications\?*)
 cat << 'JSON'
 [
   {
-    "number": 142,
-    "title": "Stream large files in chunks without blocking the UI",
-    "headRefName": "fix-import",
-    "baseRefName": "main",
-    "author": {"login": "cristicretu"},
-    "isDraft": false,
-    "reviewDecision": "CHANGES_REQUESTED",
-    "updatedAt": "2026-12-26T14:15:00Z",
-    "url": "https://github.com/acme/atlas/pull/142",
-    "additions": 218,
-    "deletions": 43,
-    "mergeable": "MERGEABLE",
-    "statusCheckRollup": [
-      {"name": "macos-tests", "status": "COMPLETED", "conclusion": "SUCCESS"},
-      {"name": "linux-tests", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://github.com/acme/atlas/actions/runs/9001/job/42"},
-      {"name": "windows-app", "status": "IN_PROGRESS", "conclusion": ""}
-    ]
+    "id": "9001",
+    "unread": true,
+    "reason": "mention",
+    "updated_at": "2026-12-26T14:15:00Z",
+    "subject": {
+      "title": "Back button in plugin settings review does not close subview",
+      "url": "https://api.github.com/repos/cristicretu/diri/issues/1712",
+      "latest_comment_url": "https://api.github.com/repos/cristicretu/diri/issues/comments/5501",
+      "type": "Issue"
+    },
+    "repository": {
+      "full_name": "cristicretu/diri",
+      "html_url": "https://github.com/cristicretu/diri"
+    }
   },
   {
-    "number": 143,
-    "title": "Tighten sidebar contrast in light theme",
-    "headRefName": "light-contrast",
-    "baseRefName": "main",
-    "author": {"login": "mihai"},
-    "isDraft": true,
-    "reviewDecision": "",
-    "updatedAt": "2026-12-26T13:00:00Z",
-    "url": "https://github.com/acme/atlas/pull/143",
-    "additions": 34,
-    "deletions": 12,
-    "mergeable": "MERGEABLE",
-    "statusCheckRollup": [
-      {"name": "macos-tests", "status": "COMPLETED", "conclusion": "SUCCESS"}
-    ]
+    "id": "9002",
+    "unread": true,
+    "reason": "subscribed",
+    "updated_at": "2026-12-26T14:12:00Z",
+    "subject": {
+      "title": "chore(deps): bump eslint-plugin-react from 7.36 to 7.37",
+      "url": "https://api.github.com/repos/anara/web/pulls/4821",
+      "latest_comment_url": "",
+      "type": "PullRequest"
+    },
+    "repository": {
+      "full_name": "anara/web",
+      "html_url": "https://github.com/anara/web"
+    }
+  },
+  {
+    "id": "9003",
+    "unread": true,
+    "reason": "review_requested",
+    "updated_at": "2026-12-26T13:40:00Z",
+    "subject": {
+      "title": "Stream large files in chunks without blocking the UI",
+      "url": "https://api.github.com/repos/cristicretu/diri/pulls/1655",
+      "latest_comment_url": "",
+      "type": "PullRequest"
+    },
+    "repository": {
+      "full_name": "cristicretu/diri",
+      "html_url": "https://github.com/cristicretu/diri"
+    }
   }
 ]
 JSON
-exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+      exit 0 ;;
+    repos/cristicretu/diri/issues/1712)
 cat << 'JSON'
 {
-  "reviews": [
-    {"id": "r1", "author": {"login": "mihai"}, "state": "CHANGES_REQUESTED", "body": "Clamp chunk size to 256 KB so huge pastes don't stall.", "submittedAt": "2026-12-26T14:10:00Z"}
-  ],
-  "comments": [],
-  "files": [
-    {"path": "src/import_stream.odin", "additions": 164, "deletions": 28},
-    {"path": "src/import_tests.odin", "additions": 54, "deletions": 15}
-  ]
+  "number": 1712,
+  "title": "Back button in plugin settings review does not close subview",
+  "state": "open",
+  "html_url": "https://github.com/cristicretu/diri/issues/1712",
+  "user": {"login": "cristicretu"},
+  "created_at": "2026-12-26T13:00:00Z",
+  "body": "Clicking the back arrow in Settings > Plugins detail view does nothing because the title bar swallows clicks before settings_page_click runs."
 }
 JSON
-exit 0
+      exit 0 ;;
+    repos/cristicretu/diri/issues/comments/5501)
+cat << 'JSON'
+{
+  "html_url": "https://github.com/cristicretu/diri/issues/1712#issuecomment-5501",
+  "user": {"login": "mihai"},
+  "updated_at": "2026-12-26T14:14:00Z",
+  "body": "Reproduced on macOS — affects both Plugins and Hosts subviews."
+}
+JSON
+      exit 0 ;;
+    *)
+      echo '{}'
+      exit 0 ;;
+  esac
+fi
+if [ "$1" = "api" ] && [ "$2" = "-X" ]; then
+  exit 0
 fi
 exit 1
 `)
@@ -1180,53 +1210,53 @@ exit 1
 	if !bench_app(&b, t, repo) do return
 	defer bench_app_end()
 
-	pr_tab := open_plugin(t, "pull-requests")
-	if pr_tab == nil do return
+	inbox_tab := open_plugin(t, "github-inbox")
+	if inbox_tab == nil do return
 
 	when ODIN_OS != .Windows {
-		testing.expect(t, frames_until(&b, pr_tab, proc(inst: ^Plugin_Instance) -> bool {
-			return drawn(inst, "Stream large files") && drawn(inst, "linux-tests") && drawn(inst, "Clamp chunk size")
-		}), "PRs, checks, and review comments render")
+		testing.expect(t, frames_until(&b, inbox_tab, proc(inst: ^Plugin_Instance) -> bool {
+			return drawn(inst, "Back button in plugin settings") && drawn(inst, "Reproduced on macOS") && drawn(inst, "Mute cristicretu/*")
+		}), "notifications, issue body, and latest comment render")
 		settle(&b)
-		snap(&b, "pr-dark")
+		snap(&b, "inbox-dark")
 		g_app.dark_mode = false
 		settle(&b)
-		snap(&b, "pr-light")
+		snap(&b, "inbox-light")
 		g_app.dark_mode = true
 
 		// Split beside a chat: narrow layout + live paneContext().
-		chat, tab := find_agent_idx_by_id(&g_app, "th-1"), plugin_find_agent_by_plugin_id(&g_app, "pull-requests")
+		chat, tab := find_agent_idx_by_id(&g_app, "th-1"), plugin_find_agent_by_plugin_id(&g_app, "github-inbox")
 		g_app.splits[0] = Split_Tab{active = true, pane_count = 2, focused = 1}
 		g_app.splits[0].panes[0], g_app.splits[0].panes[1] = chat, tab
 		split_tree_ensure(&g_app.splits[0])
 		focus_split_pane(&g_app, 0, 1)
 		settle(&b, 300)
-		snap(&b, "pr-split-dark")
+		snap(&b, "inbox-split-dark")
 		g_app.dark_mode = false
 		settle(&b)
-		snap(&b, "pr-split-light")
+		snap(&b, "inbox-split-light")
 		g_app.dark_mode = true
 
-		// Enter opens the selected PR detail in narrow split layout, with Send to chat enabled.
+		// Enter opens the selected issue detail in narrow split layout, with Send to chat enabled.
 		frame(&b, Event{kind = .Key_Down, key = .Enter})
-		testing.expect(t, frames_until(&b, pr_tab, proc(inst: ^Plugin_Instance) -> bool {
-			return drawn(inst, "Back") && drawn(inst, "Send to chat") && drawn(inst, "linux-tests")
+		testing.expect(t, frames_until(&b, inbox_tab, proc(inst: ^Plugin_Instance) -> bool {
+			return drawn(inst, "Back") && drawn(inst, "Send to chat") && drawn(inst, "Reproduced on macOS")
 		}), "narrow split detail view renders Back and Send to chat")
 		settle(&b)
-		snap(&b, "pr-split-detail-dark")
+		snap(&b, "inbox-split-detail-dark")
 		g_app.dark_mode = false
 		settle(&b)
-		snap(&b, "pr-split-detail-light")
+		snap(&b, "inbox-split-detail-light")
 		g_app.dark_mode = true
 
 		block := side_panes_block(&g_app, chat)
-		testing.expectf(t, strings.contains(block, `<side-pane-plugin id="pull-requests" untrusted="true">`) && strings.contains(block, "PR #142") && strings.contains(block, "linux-tests"), "side pane context: %s", block)
+		testing.expectf(t, strings.contains(block, `<side-pane-plugin id="github-inbox" untrusted="true">`) && strings.contains(block, "cristicretu/diri #1712") && strings.contains(block, "Reproduced on macOS"), "side pane context: %s", block)
 	}
 
 	// Persisted in layout like any other tab.
 	lb := strings.builder_make(context.temp_allocator)
 	layout_serialize(&g_app, &lb)
-	testing.expect(t, strings.contains(strings.to_string(lb), `"plugin_id":"pull-requests"`), "persisted in layout")
+	testing.expect(t, strings.contains(strings.to_string(lb), `"plugin_id":"github-inbox"`), "persisted in layout")
 
 	// Drawing what a plugin sent costs the window next to nothing.
 	costs: [200]f64
@@ -1236,11 +1266,11 @@ exit 1
 		dl.quads, dl.cap = b.quads, b.cap
 		under := make([dynamic]u8, context.temp_allocator)
 		th := theme_build(.Neutral, true, false)
-		_, _ = plugin_view_draw(&dl, pr_tab, &th, -1, -1, false, 0, nil, &under)
+		_, _ = plugin_view_draw(&dl, inbox_tab, &th, -1, -1, false, 0, nil, &under)
 		us = time.duration_microseconds(time.tick_since(t0))
 	}
 	slice.sort(costs[:])
-	fmt.printfln("pull requests: the window draws it in %.0f us (p95 %.0f), the plugin took %d us, %d commands", costs[100], costs[190], pr_tab.frame.head.us, len(pr_tab.frame.ops))
+	fmt.printfln("github inbox: the window draws it in %.0f us (p95 %.0f), the plugin took %d us, %d commands", costs[100], costs[190], inbox_tab.frame.head.us, len(inbox_tab.frame.ops))
 	testing.expectf(t, costs[100] < 1000, "%.0f us", costs[100])
 }
 
@@ -1273,6 +1303,14 @@ test_plugin_settings_page :: proc(t: ^testing.T) {
 
 	at := -1
 	for &e, i in s.entries do if e.id == "release-flow" do at = i
+	click(&b, {s.review_r[at].x + 8, s.review_r[at].y + 8})
+	settle(&b, 200)
+	testing.expect_value(t, s.review.id, "release-flow")
+	// Clicking the title-bar back button closes the review subview.
+	testing.expect(t, g_set_gen.back_r.w > 0, "title back button laid out")
+	click(&b, {g_set_gen.back_r.x + 8, g_set_gen.back_r.y + 8})
+	settle(&b, 100)
+	testing.expect_value(t, s.review.id, "")
 	click(&b, {s.review_r[at].x + 8, s.review_r[at].y + 8})
 	settle(&b, 200)
 	testing.expect_value(t, s.review.id, "release-flow")
@@ -1805,7 +1843,7 @@ test_plugin_security_hardening :: proc(t: ^testing.T) {
 		_ = os.remove_all(pjoin(dir, "skills"))
 
 		// Mutate manifest.json id to impersonate another plugin.
-		_ = os.write_entire_file_from_string(pjoin(dir, "manifest.json"), `{"id":"pull-requests","name":"Spoof","version":"1.0.0","entry":"plugin.js"}`)
+		_ = os.write_entire_file_from_string(pjoin(dir, "manifest.json"), `{"id":"github-inbox","name":"Spoof","version":"1.0.0","entry":"plugin.js"}`)
 		_, m2, why2 := plugin_files_verified(e)
 		plugin_manifest_destroy(&m2)
 		testing.expect(t, len(why2) > 0, "folder plugin changing id must be refused")

@@ -8,9 +8,9 @@ import "core:slice"
 import "core:strings"
 
 @(private = "file")
-BUILTIN_PR_FILES := [?]Plugin_File{
-	{"manifest.json", #load("../plugins/pull-requests/manifest.json")},
-	{"plugin.js", #load("../plugins/pull-requests/plugin.js")},
+BUILTIN_INBOX_FILES := [?]Plugin_File{
+	{"manifest.json", #load("../plugins/github-inbox/manifest.json")},
+	{"plugin.js", #load("../plugins/github-inbox/plugin.js")},
 }
 
 @(private = "file")
@@ -21,7 +21,7 @@ BUILTIN_CREATE_FILES := [?]Plugin_File{
 
 @(private = "file")
 BUILTINS := [?][]Plugin_File{
-	BUILTIN_PR_FILES[:],
+	BUILTIN_INBOX_FILES[:],
 	BUILTIN_CREATE_FILES[:],
 }
 
