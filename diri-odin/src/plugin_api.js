@@ -98,6 +98,9 @@
       read: (path) => call("fs.read", { path }).then((r) => r.content),
       image: (path) => call("fs.image", { path }).then(freeze),
     },
+    net: {
+      image: (url) => call("net.image", { url }).then(freeze),
+    },
     exec: (bin, args) => call("exec", { bin, args }),
     mcp: { call: (server, tool, args) => call("mcp.call", { server, tool, args }) },
   };

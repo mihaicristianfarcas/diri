@@ -62,6 +62,7 @@ SPECS := [?]Plugin_Call_Spec{
 	{"fs.read", .Reader, "", call_fs_read},
 	{"fs.image", .Reader, "", call_fs_image},
 	{"fs.watch", .Reader, "", call_fs_watch},
+	{"net.image", .Worker, "images:https", call_net_image},
 	{"git.log", .Worker, "git:read", call_git_log},
 	{"git.status", .Worker, "git:read", call_git_status},
 	{"git.branches", .Worker, "git:read", call_git_branches},
@@ -308,6 +309,73 @@ call_fs_image :: proc(c: ^Plugin_Call) -> (string, bool) {
 	if !ok || (webp && ODIN_OS != .Darwin) do return "the file is not a picture Diri can show here", false
 	if w * h > PLUGIN_IMAGE_PIXELS do return "the picture is larger than 64 megapixels", false
 	id := plugin_proc_image_add(c.p, path, w, h)
+	if id < 0 do return "a plugin can use 4,096 pictures at most", false
+	b := js_new("{")
+	js_put(&b, "id", i64(id))
+	js_put(&b, "w", i64(w))
+	js_put(&b, "h", i64(h))
+	return js_end(&b, "}"), true
+}
+
+// Optional test hook so tests can serve PNG/JPEG bytes for net.image without touching the network.
+g_plugin_net_image_test_fn: proc(url: string) -> (bytes: []u8, ok: bool)
+
+@(private = "file")
+g_plugin_img_seq: u64
+
+@(private = "file")
+call_net_image :: proc(c: ^Plugin_Call) -> (string, bool) {
+	url := json_obj_str(c.arg, "url")
+	if ok, why := plugin_validate_https_url(url); !ok do return why, false
+	cache_dir := pjoin(plugins_root_dir(), "image-cache")
+	_ = os.make_directory_all(cache_dir)
+	h1 := xxhash.XXH3_64_default(transmute([]u8)url)
+	h2 := xxhash.XXH3_64_with_seed(transmute([]u8)url, 0x9e3779b97f4a7c15)
+	cache_path := pjoin(cache_dir, fmt.tprintf("%016x%016x.img", h1, h2))
+
+	w, h: int
+	ok, webp: bool
+	if f, ferr := os.open(cache_path); ferr == nil {
+		defer os.close(f)
+		head := make([]u8, PLUGIN_READ_MAX, context.temp_allocator)
+		n, _ := os.read_full(f, head)
+		w, h, ok, webp = wn_image_dims(head[:max(n, 0)])
+		if ok && webp && ODIN_OS != .Darwin do ok = false
+	}
+	if !ok {
+		body: []u8
+		owned: string
+		got: bool
+		if g_plugin_net_image_test_fn != nil {
+			body, got = g_plugin_net_image_test_fn(url)
+		} else {
+			when ODIN_TEST {
+				return "network image fetch disabled in tests", false
+			} else {
+				resp := mcpx_http("GET", url, {"Accept: image/png,image/jpeg,image/webp,image/gif,*/*;q=0.5"}, "", 15)
+				delete(resp.headers)
+				owned = resp.body
+				if resp.status == 200 {
+					body = transmute([]u8)owned
+					got = true
+				}
+			}
+		}
+		defer delete(owned)
+		if !got || len(body) == 0 do return "couldn't load the picture", false
+		if len(body) > PLUGIN_IMAGE_BYTES do return "the picture is larger than 32 MB", false
+		w, h, ok, webp = wn_image_dims(body)
+		if !ok || (webp && ODIN_OS != .Darwin) do return "the link isn't a picture Diri can show here", false
+		if w * h > PLUGIN_IMAGE_PIXELS do return "the picture is larger than 64 megapixels", false
+		tmp := fmt.tprintf("%s.%d.tmp", cache_path, sync.atomic_add(&g_plugin_img_seq, 1))
+		if os.write_entire_file(tmp, body) != nil do return "couldn't save the picture", false
+		if os.rename(tmp, cache_path) != nil {
+			_ = os.remove(tmp)
+			if !os.exists(cache_path) do return "couldn't save the picture", false
+		}
+	}
+	if w * h > PLUGIN_IMAGE_PIXELS do return "the picture is larger than 64 megapixels", false
+	id := plugin_proc_image_add(c.p, cache_path, w, h)
 	if id < 0 do return "a plugin can use 4,096 pictures at most", false
 	b := js_new("{")
 	js_put(&b, "id", i64(id))

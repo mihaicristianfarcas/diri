@@ -1,4 +1,5 @@
-// GitHub inbox: quiet, filterable notifications with repo/org muting, project grouping, and agent handoff.
+// GitHub inbox: quiet, filterable notifications with repo/org muting, project grouping,
+// native Markdown + image rendering, and one-click agent handoff.
 
 const DIRECT_REASONS = new Set([
   "mention",
@@ -34,7 +35,8 @@ let items = [];
 let muted = []; // array of "org/*" or "owner/repo" (lowercase)
 let selectedId = "";
 let detailOpen = false;
-let detailCache = {}; // notifId -> { loading, loaded, subject, comment, err }
+let detailCache = {}; // notifId -> { loading, loaded, subject, comment, commentBlocks, bodyBlocks, err }
+let imageCache = {}; // url -> { status: "loading"|"ok"|"err", img }
 let activeChat = null;
 let loading = true;
 let errorMsg = "";
@@ -195,71 +197,570 @@ function decodeEntities(s) {
     .replace(/&middot;/gi, "·");
 }
 
-function cleanText(raw) {
+function plainSummary(raw) {
   if (!raw) return "";
-  let s = String(raw).replace(/\r\n/g, "\n");
-  // Drop HTML comments, images, pictures, svgs, and script/style blocks.
-  s = s.replace(/<!--[\s\S]*?-->/g, "");
-  s = s.replace(/<(?:script|style|svg|picture)[^>]*>[\s\S]*?<\/(?:script|style|svg|picture)>/gi, "");
-  s = s.replace(/<img\b[^>]*>/gi, "");
-  s = s.replace(/<source\b[^>]*>/gi, "");
-  // Keep readable inner text for links, headings, block elements, and inline tags.
-  s = s.replace(/<br\s*\/?>/gi, "\n");
-  s = s.replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|section|summary|details)>/gi, "\n");
-  s = s.replace(/<(?:p|div|h[1-6]|blockquote|section|details)\b[^>]*>/gi, "\n");
-  s = s.replace(/<li\b[^>]*>/gi, "\n- ");
-  s = s.replace(/<[^>]+>/g, "");
-  s = decodeEntities(s);
-
-  // Clean Markdown syntax while preserving structure.
-  s = s.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, inner) => {
-    const trimmed = inner.trim();
-    return trimmed ? `\n${trimmed}\n` : "";
-  });
-  s = s.replace(/!\[[^\]]*\]\([^)]+\)/g, "");
-  s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
-  s = s.replace(/`([^`\n]+)`/g, "$1");
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, "$1");
-  s = s.replace(/__([^_\n]+)__/g, "$1");
-  s = s.replace(/~~([^~\n]+)~~/g, "$1");
-  s = s.replace(/^[ \t]*[-*_]{3,}[ \t]*$/gm, "");
-  s = s.replace(/^[ \t]*#{1,6}[ \t]+(.+)$/gm, "\n$1\n");
-  s = s.replace(/^[ \t]*>[ \t]?/gm, "");
-  s = s.replace(/[ \t]+$/gm, "");
-  s = s.replace(/\n{3,}/g, "\n\n");
-  return s.trim();
+  return decodeEntities(
+    String(raw)
+      .replace(/\r\n/g, "\n")
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<img\b[^>]*>/gi, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[`*_~#]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
 }
 
-function wrapLines(text, maxW, size, style, maxLines) {
+// ── Remote image loading ─────────────────────────────────────────────────────
+
+function ensureImage(url) {
+  if (!url || !url.startsWith("https://")) return null;
+  if (imageCache[url]) return imageCache[url];
+  imageCache[url] = { status: "loading", img: null };
+  diri.net
+    .image(url)
+    .then((img) => {
+      imageCache[url] = { status: "ok", img };
+    })
+    .catch(() => {
+      imageCache[url] = { status: "err", img: null };
+    });
+  return imageCache[url];
+}
+
+function isBadgeUrl(url) {
+  return /^https:\/\/(?:img\.shields\.io|badgen\.net|badge\.fury\.io)\//i.test(url || "");
+}
+
+function badgeTone(url, alt) {
+  const s = `${url} ${alt}`.toLowerCase();
+  if (/(?:22c55e|16a34a|4c1|brightgreen|green|pass|success|grade-a)/i.test(s)) return "good";
+  if (/(?:ef4444|dc2626|e05d44|red|fail|error|critical)/i.test(s)) return "bad";
+  if (/(?:ea580c|f59e0b|eab308|orange|yellow|warn|high)/i.test(s)) return "warn";
+  if (/(?:3b82f6|0ea5e9|blue|info)/i.test(s)) return "info";
+  return "neutral";
+}
+
+function extractHtmlImages(html) {
   const out = [];
-  if (!text || maxW < 40) return out;
-  const paragraphs = text.split("\n");
-  for (const rawPara of paragraphs) {
-    const para = rawPara.trim();
-    if (!para) {
-      if (out.length > 0 && out[out.length - 1] !== "" && out.length < maxLines) out.push("");
-      continue;
-    }
-    const words = para.split(/\s+/);
-    let line = "";
-    for (const w of words) {
-      const cand = line ? `${line} ${w}` : w;
-      if (!line || diri.draw.textMeasure(cand, size, style) <= maxW) {
-        line = cand;
-      } else {
-        out.push(line);
-        if (out.length >= maxLines) return out;
-        line = w;
-      }
-    }
-    if (line) {
-      out.push(line);
-      if (out.length >= maxLines) return out;
-    }
+  if (!html) return out;
+  const re = /<img\b[^>]*>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const tag = m[0];
+    const srcM = tag.match(/\bsrc=["']([^"']+)["']/i);
+    if (!srcM) continue;
+    const src = decodeEntities(srcM[1]);
+    if (isBadgeUrl(src)) continue;
+    const altM = tag.match(/\balt=["']([^"']*)["']/i);
+    out.push({ src, alt: altM ? decodeEntities(altM[1]) : "" });
   }
-  while (out.length > 0 && out[out.length - 1] === "") out.pop();
   return out;
 }
+
+function resolveSignedImageUrl(rawUrl, htmlImages, imgIdx) {
+  if (!rawUrl) return "";
+  // Private GitHub attachment URLs need the signed URL from body_html.
+  const uuidM = rawUrl.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  if (uuidM) {
+    const found = htmlImages.find((h) => h.src.includes(uuidM[1]));
+    if (found) return found.src;
+  }
+  const filePart = rawUrl.split("/").pop()?.split("?")[0] || "";
+  if (filePart && filePart.length > 6) {
+    const found = htmlImages.find((h) => h.src.includes(filePart));
+    if (found) return found.src;
+  }
+  if (imgIdx < htmlImages.length) {
+    const cand = htmlImages[imgIdx].src;
+    if (rawUrl.includes("github.com/user-attachments/") || rawUrl.includes("githubusercontent.com")) {
+      return cand;
+    }
+  }
+  return rawUrl;
+}
+
+// ── Rich Markdown parser & layout ────────────────────────────────────────────
+
+function parseInline(raw) {
+  const runs = [];
+  if (!raw) return runs;
+  let s = decodeEntities(
+    String(raw)
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
+        const cleanLabel = label.replace(/<[^>]+>/g, "").trim() || href;
+        return `[${cleanLabel}](${href})`;
+      })
+      .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, inner) => `\`${inner.replace(/<[^>]+>/g, "")}\``)
+      .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inner.replace(/<[^>]+>/g, "")}**`)
+      .replace(/<[^>]+>/g, "")
+  );
+
+  // Tokenize `code`, **bold**, __bold__, [label](url), and plain text.
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\s]+\))/g;
+  let last = 0;
+  let m;
+  const pushPlain = (txt) => {
+    const cleaned = txt.replace(/~~([^~\n]+)~~/g, "$1").replace(/(^|\s)\*([^*\n]+)\*(?=\s|[.,:;!?)]|$)/g, "$1$2");
+    if (cleaned) runs.push({ kind: "text", text: cleaned });
+  };
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) pushPlain(s.slice(last, m.index));
+    const tok = m[0];
+    if (tok.startsWith("`")) {
+      runs.push({ kind: "code", text: tok.slice(1, -1) });
+    } else if (tok.startsWith("**") || tok.startsWith("__")) {
+      runs.push({ kind: "bold", text: tok.slice(2, -2) });
+    } else if (tok.startsWith("[")) {
+      const lm = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+      if (lm) {
+        const url = lm[2];
+        runs.push({
+          kind: url.startsWith("https://") ? "link" : "text",
+          text: lm[1],
+          url: url.startsWith("https://") ? url : "",
+        });
+      }
+    }
+    last = re.lastIndex;
+  }
+  if (last < s.length) pushPlain(s.slice(last));
+  return runs;
+}
+
+function parseMarkdown(md, html) {
+  const blocks = [];
+  if (!md) return blocks;
+  const htmlImages = extractHtmlImages(html);
+  let imgCounter = 0;
+
+  let src = String(md)
+    .replace(/\r\n/g, "\n")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>/gi, "");
+
+  // Normalize multi-line <img ...> HTML tags onto single lines so block scanning catches them cleanly.
+  src = src.replace(/<img\b[\s\S]*?>/gi, (tag) => `\n${tag.replace(/\s+/g, " ")}\n`);
+  // Keep <sub>...</sub> on its own line.
+  src = src.replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, (_, inner) => `\n@@SUB@@${inner.replace(/\s+/g, " ").trim()}\n`);
+  // Drop wrapper tags like <picture>, <details>, <summary>, <p>, <div> while keeping inner content.
+  src = src
+    .replace(/<\/?(?:picture|details|p|div|section|center|figure|figcaption)\b[^>]*>/gi, "\n")
+    .replace(/<summary\b[^>]*>([\s\S]*?)<\/summary>/gi, "\n### $1\n")
+    .replace(/<source\b[^>]*>/gi, "");
+
+  const lines = src.split("\n");
+  let i = 0;
+  let badgeBuf = [];
+  const flushBadges = () => {
+    if (badgeBuf.length > 0) {
+      blocks.push({ kind: "badges", items: badgeBuf });
+      badgeBuf = [];
+    }
+  };
+
+  while (i < lines.length && blocks.length < 80) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Fenced code block
+    if (trimmed.startsWith("```")) {
+      flushBadges();
+      const lang = trimmed.slice(3).trim();
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        if (codeLines.length < 28) codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      if (codeLines.length > 0) blocks.push({ kind: "code", lang, lines: codeLines });
+      continue;
+    }
+
+    // <sub> footnote line
+    if (trimmed.startsWith("@@SUB@@")) {
+      flushBadges();
+      const runs = parseInline(trimmed.slice(7));
+      if (runs.length > 0) blocks.push({ kind: "sub", runs });
+      i++;
+      continue;
+    }
+
+    // HTML <img ...> line (badge or real image)
+    if (/^<img\b/i.test(trimmed)) {
+      const srcM = trimmed.match(/\bsrc=["']([^"']+)["']/i);
+      const altM = trimmed.match(/\balt=["']([^"']*)["']/i);
+      const url = srcM ? decodeEntities(srcM[1]) : "";
+      const alt = altM ? decodeEntities(altM[1]).trim() : "";
+      if (url && isBadgeUrl(url)) {
+        if (alt) badgeBuf.push({ label: alt, tone: badgeTone(url, alt) });
+      } else if (url.startsWith("https://")) {
+        flushBadges();
+        const fetchUrl = resolveSignedImageUrl(url, htmlImages, imgCounter++);
+        blocks.push({ kind: "image", alt, url, fetchUrl });
+      }
+      i++;
+      continue;
+    }
+
+    // Markdown image ![alt](url) on its own line
+    const mdImg = trimmed.match(/^!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)$/);
+    if (mdImg) {
+      const alt = mdImg[1].trim();
+      const url = decodeEntities(mdImg[2]);
+      if (isBadgeUrl(url)) {
+        if (alt) badgeBuf.push({ label: alt, tone: badgeTone(url, alt) });
+      } else {
+        flushBadges();
+        const fetchUrl = resolveSignedImageUrl(url, htmlImages, imgCounter++);
+        blocks.push({ kind: "image", alt, url, fetchUrl });
+      }
+      i++;
+      continue;
+    }
+
+    flushBadges();
+
+    // Horizontal rule
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      blocks.push({ kind: "hr" });
+      i++;
+      continue;
+    }
+
+    // Heading
+    const headM = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (headM) {
+      const runs = parseInline(headM[2]);
+      if (runs.length > 0) blocks.push({ kind: "heading", level: headM[1].length, runs });
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith(">")) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      const runs = parseInline(qLines.join(" "));
+      if (runs.length > 0) blocks.push({ kind: "quote", runs });
+      continue;
+    }
+
+    // Checklist / bullet / numbered list item
+    const checkM = trimmed.match(/^[-*+]\s+\[([ xX])\]\s+(.+)$/);
+    if (checkM) {
+      const runs = parseInline(checkM[2]);
+      if (runs.length > 0) blocks.push({ kind: "list", marker: checkM[1].toLowerCase() === "x" ? "checked" : "unchecked", runs });
+      i++;
+      continue;
+    }
+    const ulM = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (ulM) {
+      const runs = parseInline(ulM[1]);
+      if (runs.length > 0) blocks.push({ kind: "list", marker: "bullet", runs });
+      i++;
+      continue;
+    }
+    const olM = trimmed.match(/^(\d+\.)\s+(.+)$/);
+    if (olM) {
+      const runs = parseInline(olM[2]);
+      if (runs.length > 0) blocks.push({ kind: "list", marker: olM[1], runs });
+      i++;
+      continue;
+    }
+
+    // Paragraph (join contiguous plain lines)
+    const pLines = [trimmed];
+    i++;
+    while (i < lines.length) {
+      const nt = lines[i].trim();
+      if (
+        !nt ||
+        nt.startsWith("```") ||
+        nt.startsWith("@@SUB@@") ||
+        /^<img\b/i.test(nt) ||
+        /^!\[/.test(nt) ||
+        /^[-*_]{3,}$/.test(nt) ||
+        /^#{1,6}\s+/.test(nt) ||
+        nt.startsWith(">") ||
+        /^[-*+]\s+/.test(nt) ||
+        /^\d+\.\s+/.test(nt)
+      ) {
+        break;
+      }
+      pLines.push(nt);
+      i++;
+    }
+    const runs = parseInline(pLines.join(" "));
+    if (runs.length > 0) blocks.push({ kind: "para", runs });
+  }
+  flushBadges();
+  return blocks;
+}
+
+function layoutRuns(runs, maxW, size, baseColor, baseStyle = "regular") {
+  const lines = [];
+  if (!runs || runs.length === 0 || maxW < 40) return lines;
+  const codeSize = Math.max(10.5, size - 1);
+  const codePadX = 4;
+  let curLine = [];
+  let curX = 0;
+
+  const pushLine = () => {
+    if (curLine.length > 0) {
+      lines.push(curLine);
+      curLine = [];
+      curX = 0;
+    }
+  };
+
+  for (const run of runs) {
+    if (run.kind === "code") {
+      const tw = Math.ceil(diri.draw.textMeasure(run.text, codeSize, "mono"));
+      const boxW = Math.min(maxW, tw + codePadX * 2);
+      if (curX > 0 && curX + boxW > maxW) pushLine();
+      curLine.push({
+        kind: "code",
+        text: run.text,
+        x: curX,
+        w: boxW,
+        size: codeSize,
+        style: "mono",
+        color: "text",
+      });
+      curX += boxW;
+      continue;
+    }
+
+    const rStyle = run.kind === "bold" ? "semibold" : baseStyle;
+    const rColor = run.kind === "bold" ? "text" : run.kind === "link" ? "series-0" : baseColor;
+    // Split preserving spaces so inline transitions stay natural.
+    const parts = run.text.split(/(\s+)/).filter((p) => p.length > 0);
+    for (const part of parts) {
+      const isSpace = /^\s+$/.test(part);
+      if (isSpace && curX === 0) continue;
+      const piece = isSpace ? " " : part;
+      const pw = diri.draw.textMeasure(piece, size, rStyle);
+      if (!isSpace && curX > 0 && curX + pw > maxW) {
+        pushLine();
+      }
+      // Coalesce adjacent spans of identical style/kind/url on the same line to cut draw ops.
+      const prev = curLine[curLine.length - 1];
+      if (
+        prev &&
+        prev.kind === run.kind &&
+        prev.style === rStyle &&
+        prev.color === rColor &&
+        prev.url === (run.url || "") &&
+        Math.abs(prev.x + prev.w - curX) < 1
+      ) {
+        prev.text += piece;
+        prev.w = diri.draw.textMeasure(prev.text, size, rStyle);
+        curX = prev.x + prev.w;
+      } else {
+        curLine.push({
+          kind: run.kind,
+          text: piece,
+          url: run.url || "",
+          x: curX,
+          w: Math.min(maxW - curX, pw),
+          size,
+          style: rStyle,
+          color: rColor,
+        });
+        curX += pw;
+      }
+    }
+  }
+  pushLine();
+  return lines;
+}
+
+function measureMarkdownBlocks(blocks, innerW, baseSize, baseColor) {
+  const laid = [];
+  let totalH = 0;
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.kind === "badges") {
+      let bx = 0;
+      let rows = 1;
+      for (const item of b.items) {
+        const bw = Math.ceil(diri.draw.textMeasure(item.label, 11.5, "medium")) + 18;
+        if (bx > 0 && bx + bw > innerW) {
+          bx = 0;
+          rows++;
+        }
+        bx += bw + 6;
+      }
+      const h = rows * 28 + 4;
+      laid.push({ b, h });
+      totalH += h;
+    } else if (b.kind === "image") {
+      const st = ensureImage(b.fetchUrl);
+      let h = 34;
+      let drawW = 0;
+      let drawH = 0;
+      if (st && st.status === "ok" && st.img && st.img.w > 0 && st.img.h > 0) {
+        const scale = Math.min(1, innerW / st.img.w, 320 / st.img.h);
+        drawW = Math.max(40, Math.round(st.img.w * scale));
+        drawH = Math.max(24, Math.round(st.img.h * scale));
+        h = drawH + 12;
+      } else if (st && st.status === "err" && !b.alt) {
+        h = 0;
+      }
+      laid.push({ b, h, st, drawW, drawH });
+      totalH += h;
+    } else if (b.kind === "hr") {
+      laid.push({ b, h: 16 });
+      totalH += 16;
+    } else if (b.kind === "heading") {
+      const sz = b.level === 1 ? 14.5 : b.level === 2 ? 13.5 : 13;
+      const lines = layoutRuns(b.runs, innerW, sz, "text", "semibold");
+      const topGap = i > 0 ? 8 : 0;
+      const h = topGap + lines.length * (sz + 7) + 4;
+      laid.push({ b, h, lines, topGap, lineH: sz + 7 });
+      totalH += h;
+    } else if (b.kind === "code") {
+      const h = 16 + b.lines.length * 17 + 10;
+      laid.push({ b, h });
+      totalH += h;
+    } else if (b.kind === "quote") {
+      const lines = layoutRuns(b.runs, Math.max(60, innerW - 14), baseSize, "secondary");
+      const h = lines.length * 19 + 10;
+      laid.push({ b, h, lines });
+      totalH += h;
+    } else if (b.kind === "list") {
+      const indent = b.marker.length > 2 && b.marker !== "bullet" && b.marker !== "checked" && b.marker !== "unchecked" ? 26 : 20;
+      const lines = layoutRuns(b.runs, Math.max(60, innerW - indent), baseSize, baseColor);
+      const h = lines.length * 20 + 6;
+      laid.push({ b, h, lines, indent });
+      totalH += h;
+    } else if (b.kind === "sub") {
+      const lines = layoutRuns(b.runs, innerW, 11.5, "muted");
+      const h = lines.length * 18 + 8;
+      laid.push({ b, h, lines });
+      totalH += h;
+    } else if (b.kind === "para") {
+      const lines = layoutRuns(b.runs, innerW, baseSize, baseColor);
+      const h = lines.length * 20 + 10;
+      laid.push({ b, h, lines });
+      totalH += h;
+    }
+  }
+  return { laid, totalH };
+}
+
+function drawInlineLines(lines, x, y, lineH, idPrefix) {
+  let cy = y;
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    for (let si = 0; si < line.length; si++) {
+      const sp = line[si];
+      const sx = x + sp.x;
+      if (sp.kind === "code") {
+        diri.draw.rect(sx, cy - 1, sp.w, lineH - 2, "surface", 4, "border", 1);
+        diri.draw.text(sp.text, sx + 4, cy + 1, Math.max(10, sp.w - 8), sp.size, "text", "mono");
+      } else if (sp.kind === "link" && sp.url) {
+        const hitId = `${idPrefix}:${li}:${si}`;
+        const clicked = diri.ui.hit(hitId, sx, cy, sp.w, lineH);
+        const hov = diri.ui.hovered(hitId);
+        if (hov) diri.ui.setCursor("pointer");
+        diri.draw.text(sp.text, sx, cy, sp.w + 2, sp.size, hov ? "text" : "series-0", sp.style);
+        if (clicked) diri.nav.openUrl(sp.url);
+      } else {
+        diri.draw.text(sp.text, sx, cy, sp.w + 2, sp.size, sp.color, sp.style);
+      }
+    }
+    cy += lineH;
+  }
+}
+
+function drawMarkdownBlocks(laid, lx, y0, innerW, idPrefix, clipTop, clipBottom) {
+  let cy = y0;
+  for (let i = 0; i < laid.length; i++) {
+    const item = laid[i];
+    const b = item.b;
+    if (item.h === 0) continue;
+    const endY = cy + item.h;
+    if (endY < clipTop || cy > clipBottom) {
+      cy = endY;
+      continue;
+    }
+
+    if (b.kind === "badges") {
+      let bx = lx;
+      let by = cy;
+      for (const badge of b.items) {
+        const estW = Math.ceil(diri.draw.textMeasure(badge.label, 11.5, "medium")) + 18;
+        if (bx > lx && bx + estW > lx + innerW) {
+          bx = lx;
+          by += 28;
+        }
+        const pw = diri.ui.pill(badge.label, bx, by, 22, badge.tone);
+        bx += (pw || estW) + 6;
+      }
+    } else if (b.kind === "image") {
+      if (item.st && item.st.status === "ok" && item.st.img) {
+        diri.draw.image(item.st.img, lx, cy + 2, item.drawW, item.drawH, 8);
+      } else if (item.st && item.st.status === "loading") {
+        diri.draw.rect(lx, cy + 2, Math.min(innerW, 220), 26, "surface", 6, "border", 1);
+        diri.draw.text(b.alt ? `Loading ${b.alt}…` : "Loading image…", lx + 10, cy + 8, Math.min(innerW, 200), 11.5, "muted");
+      } else if (b.alt && b.url) {
+        const hitId = `${idPrefix}:img:${i}`;
+        const label = `Open image: ${b.alt}`;
+        const tw = Math.min(innerW, Math.ceil(diri.draw.textMeasure(label, 12, "regular")) + 4);
+        if (diri.ui.hit(hitId, lx, cy + 4, tw, 20)) diri.nav.openUrl(b.url);
+        diri.draw.text(label, lx, cy + 6, tw, 12, "series-0");
+      }
+    } else if (b.kind === "hr") {
+      diri.ui.divider(lx, cy + 6, innerW);
+    } else if (b.kind === "heading") {
+      drawInlineLines(item.lines, lx, cy + item.topGap, item.lineH, `${idPrefix}:h:${i}`);
+    } else if (b.kind === "code") {
+      const boxH = item.h - 8;
+      diri.draw.rect(lx, cy, innerW, boxH, "surface", 6, "border", 1);
+      let ly = cy + 8;
+      for (const cl of b.lines) {
+        diri.draw.text(cl, lx + 10, ly, Math.max(40, innerW - 20), 11.5, "text", "mono");
+        ly += 17;
+      }
+    } else if (b.kind === "quote") {
+      diri.draw.rect(lx + 2, cy + 2, 2, item.h - 10, "border-strong", 1);
+      drawInlineLines(item.lines, lx + 14, cy, 19, `${idPrefix}:q:${i}`);
+    } else if (b.kind === "list") {
+      if (b.marker === "bullet") {
+        diri.draw.rect(lx + 6, cy + 7, 4, 4, "muted", 2);
+      } else if (b.marker === "checked" || b.marker === "unchecked") {
+        diri.draw.rect(lx + 3, cy + 4, 11, 11, b.marker === "checked" ? "good" : "surface", 3, "border-strong", 1);
+        if (b.marker === "checked") diri.draw.icon(lx + 4, cy + 5, 9, "check", "primary-fg");
+      } else {
+        diri.draw.text(b.marker, lx, cy, item.indent - 4, 12, "muted", "tabular");
+      }
+      drawInlineLines(item.lines, lx + item.indent, cy, 20, `${idPrefix}:l:${i}`);
+    } else if (b.kind === "sub") {
+      drawInlineLines(item.lines, lx, cy, 18, `${idPrefix}:s:${i}`);
+    } else if (b.kind === "para") {
+      drawInlineLines(item.lines, lx, cy, 20, `${idPrefix}:p:${i}`);
+    }
+
+    cy = endY;
+  }
+}
+
+// ── Filtering & repo grouping ────────────────────────────────────────────────
 
 function tabItems() {
   return items.filter((n) => {
@@ -272,7 +773,6 @@ function tabItems() {
   });
 }
 
-// Repos available to filter on in the current tab, with current Diri project pinned first.
 function repoChoices() {
   const counts = {};
   const newest = {};
@@ -321,7 +821,6 @@ function visibleItems() {
   });
 }
 
-// Flat display rows: either plain items or repo-grouped headers + items.
 function displayRows() {
   const list = visibleItems();
   if (sortMode !== "repo" || repoFilter) {
@@ -407,28 +906,34 @@ async function loadDetail(n, force = false) {
   const subPath = apiPath(n.subject && n.subject.url);
   const cmtPath = apiPath(n.subject && n.subject.latest_comment_url);
   if (!subPath) {
-    detailCache[n.id] = { loading: false, loaded: true, subject: null, comment: null, err: "" };
+    detailCache[n.id] = { loading: false, loaded: true, subject: null, comment: null, commentBlocks: [], bodyBlocks: [], err: "" };
     return;
   }
-  detailCache[n.id] = { loading: true, loaded: false, subject: null, comment: null, err: "" };
+  detailCache[n.id] = { loading: true, loaded: false, subject: null, comment: null, commentBlocks: [], bodyBlocks: [], err: "" };
   try {
-    const subReq = diri.exec("gh", ["api", subPath]);
+    // Request full+json so GitHub returns both Markdown `body` and `body_html` (with signed private image URLs).
+    const fullHeader = ["api", "-H", "Accept: application/vnd.github.full+json"];
+    const subReq = diri.exec("gh", [...fullHeader, subPath]);
     const cmtReq =
       cmtPath && cmtPath !== subPath
-        ? diri.exec("gh", ["api", cmtPath])
+        ? diri.exec("gh", [...fullHeader, cmtPath])
         : Promise.resolve(null);
     const [subRes, cmtRes] = await Promise.all([subReq, cmtReq]);
     const subject = subRes && subRes.code === 0 ? JSON.parse(subRes.stdout || "null") : null;
     const comment = cmtRes && cmtRes.code === 0 ? JSON.parse(cmtRes.stdout || "null") : null;
+    const commentBlocks = comment && comment.body ? parseMarkdown(comment.body, comment.body_html || "") : [];
+    const bodyBlocks = subject && subject.body ? parseMarkdown(subject.body, subject.body_html || "") : [];
     detailCache[n.id] = {
       loading: false,
       loaded: true,
       subject,
       comment,
+      commentBlocks,
+      bodyBlocks,
       err: subRes && subRes.code !== 0 ? (subRes.stderr || "").trim().split("\n")[0] : "",
     };
   } catch (e) {
-    detailCache[n.id] = { loading: false, loaded: true, subject: null, comment: null, err: String(e.message || e) };
+    detailCache[n.id] = { loading: false, loaded: true, subject: null, comment: null, commentBlocks: [], bodyBlocks: [], err: String(e.message || e) };
   }
 }
 
@@ -443,7 +948,6 @@ async function loadNotifications(keepDetail = true) {
     const collected = [];
     const seen = new Set();
 
-    // Fetch current project repo's notifications directly so noisy orgs can never push it off page 1.
     const repoReq = currentRepo
       ? diri.exec("gh", ["api", `repos/${currentRepo}/notifications?all=false&per_page=50`]).catch(() => null)
       : Promise.resolve(null);
@@ -483,7 +987,6 @@ async function loadNotifications(keepDetail = true) {
       } catch {}
     }
 
-    // Keep paginating up to 3 pages if muted orgs/repos ate most of page 1.
     if (firstLen >= 50) {
       for (let page = 2; page <= 3; page++) {
         const unmutedCount = collected.filter((n) => !isMuted(n)).length;
@@ -496,7 +999,6 @@ async function loadNotifications(keepDetail = true) {
       }
     }
 
-    // Keep newest first across merged sources.
     collected.sort((a, b) => (Date.parse(b.updated_at || "") || 0) - (Date.parse(a.updated_at || "") || 0));
 
     items = collected;
@@ -554,10 +1056,10 @@ async function sendToChat(n) {
   ];
   if (det && det.comment && det.comment.body) {
     const who = (det.comment.user && det.comment.user.login) || "commenter";
-    lines.push("", `Latest comment (@${who}):`, cleanText(det.comment.body).slice(0, 1200));
+    lines.push("", `Latest comment (@${who}):`, plainSummary(det.comment.body).slice(0, 1200));
   }
   if (det && det.subject && det.subject.body) {
-    lines.push("", "Description:", cleanText(det.subject.body).slice(0, 1500));
+    lines.push("", "Description:", plainSummary(det.subject.body).slice(0, 1500));
   }
   try {
     await diri.threads.send(activeChat.id, lines.join("\n"));
@@ -565,6 +1067,25 @@ async function sendToChat(n) {
   } catch (e) {
     flash(String(e.message || e));
   }
+}
+
+function wrapPlainTitle(text, maxW, size, style, maxLines) {
+  const out = [];
+  if (!text || maxW < 40) return out;
+  const words = text.trim().split(/\s+/);
+  let line = "";
+  for (const w of words) {
+    const cand = line ? `${line} ${w}` : w;
+    if (!line || diri.draw.textMeasure(cand, size, style) <= maxW) {
+      line = cand;
+    } else {
+      out.push(line);
+      if (out.length >= maxLines) return out;
+      line = w;
+    }
+  }
+  if (line) out.push(line);
+  return out;
 }
 
 function drawHeader(w) {
@@ -615,7 +1136,6 @@ function drawHeader(w) {
 
   let rightEdge = refX - 6;
 
-  // Group-by-repo sort toggle when viewing all repos.
   if (!repoFilter) {
     const sortLabel = sortMode === "repo" ? "By repo" : "Recent";
     const sortW = Math.ceil(diri.draw.textMeasure(sortLabel, 12, "regular")) + 20;
@@ -639,7 +1159,6 @@ function drawHeader(w) {
 
   diri.draw.rect(0, 44, w, 1, "border");
 
-  // Slim project/repo filter bar when multiple repos (or current project repo) exist.
   const repos = repoChoices();
   if (repos.length > 1 || (repos.length === 1 && currentRepo)) {
     let rx = pad;
@@ -679,7 +1198,6 @@ function drawList(x, y, w, h, narrow) {
     return;
   }
 
-  // On the Muted tab, show active mute rules at the top so unmuting is one click even with 0 items.
   let listY = y;
   let listH = h;
   if (tab === "muted" && muted.length > 0) {
@@ -806,15 +1324,7 @@ function drawDetail(x, y, w, h) {
   const rule = matchingMuteRule(repo);
 
   const title = (n.subject && n.subject.title) || "(untitled)";
-  const titleLines = wrapLines(title, innerW, 15, "semibold", 3);
-  const commentLines =
-    det && det.comment && det.comment.body
-      ? wrapLines(cleanText(det.comment.body), innerW, 12.5, "regular", 24)
-      : [];
-  const bodyLines =
-    det && det.subject && det.subject.body
-      ? wrapLines(cleanText(det.subject.body), innerW, 12.5, "regular", 60)
-      : [];
+  const titleLines = wrapPlainTitle(title, innerW, 15, "semibold", 3);
 
   const actions = [];
   if (activeChat) {
@@ -846,12 +1356,20 @@ function drawDetail(x, y, w, h) {
     }
   }
 
-  const linesH = (lines) => lines.reduce((acc, l) => acc + (l ? 19 : 10), 0);
+  const commentLayout =
+    det && det.commentBlocks && det.commentBlocks.length > 0
+      ? measureMarkdownBlocks(det.commentBlocks, innerW, 12.5, "text")
+      : { laid: [], totalH: 0 };
+  const bodyLayout =
+    det && det.bodyBlocks && det.bodyBlocks.length > 0
+      ? measureMarkdownBlocks(det.bodyBlocks, innerW, 12.5, "secondary")
+      : { laid: [], totalH: 0 };
+
   let estH = 92 + titleLines.length * 22 + actionRows * 34;
   if (notice) estH += 22;
   if (det && (det.loading || det.err)) estH += 40;
-  if (commentLines.length) estH += 50 + linesH(commentLines);
-  if (bodyLines.length) estH += 50 + linesH(bodyLines);
+  if (commentLayout.laid.length) estH += 46 + commentLayout.totalH;
+  if (bodyLayout.laid.length) estH += 46 + bodyLayout.totalH;
 
   const top = y + 16 - diri.ui.scroll(x, y, w, h, estH);
   diri.draw.clipPush(x, y, w, h);
@@ -859,14 +1377,12 @@ function drawDetail(x, y, w, h) {
   let cy = top;
   const lx = x + pad;
 
-  // Wrapped title
   for (const tl of titleLines) {
     diri.draw.text(tl, lx, cy, innerW, 15, "text", "semibold");
     cy += 22;
   }
   cy += 2;
 
-  // Subtitle
   const num = subjectNumber(n, det);
   const stateStr =
     det && det.subject
@@ -886,7 +1402,6 @@ function drawDetail(x, y, w, h) {
   diri.draw.text(sub, lx, cy, innerW, 12, "muted");
   cy += 24;
 
-  // Action row (wraps cleanly in narrow splits)
   let bx = lx;
   for (const act of actions) {
     const bw = Math.ceil(diri.draw.textMeasure(act.label, 12.5, act.variant === "primary" ? "medium" : "regular")) + 24;
@@ -918,8 +1433,10 @@ function drawDetail(x, y, w, h) {
     cy += 24;
   }
 
-  // Latest comment
-  if (commentLines.length > 0) {
+  const clipTop = y - 40;
+  const clipBottom = y + h + 40;
+
+  if (commentLayout.laid.length > 0) {
     diri.ui.divider(lx, cy, innerW);
     cy += 14;
     const who = (det.comment.user && det.comment.user.login) || "comment";
@@ -927,15 +1444,11 @@ function drawDetail(x, y, w, h) {
     diri.draw.text("Latest comment", lx, cy, 140, 12.5, "text", "medium");
     diri.draw.text(when ? `${who} · ${when}` : who, lx + 120, cy, innerW - 120, 12, "muted", "regular", "right");
     cy += 24;
-    for (const line of commentLines) {
-      if (line) diri.draw.text(line, lx, cy, innerW, 12.5, "text");
-      cy += line ? 19 : 10;
-    }
-    cy += 12;
+    drawMarkdownBlocks(commentLayout.laid, lx, cy, innerW, `cm:${n.id}`, clipTop, clipBottom);
+    cy += commentLayout.totalH + 8;
   }
 
-  // Issue / PR description
-  if (bodyLines.length > 0) {
+  if (bodyLayout.laid.length > 0) {
     diri.ui.divider(lx, cy, innerW);
     cy += 14;
     const who = (det.subject.user && det.subject.user.login) || "";
@@ -945,11 +1458,8 @@ function drawDetail(x, y, w, h) {
       diri.draw.text(when ? `${who} · ${when}` : who, lx + 120, cy, innerW - 120, 12, "muted", "regular", "right");
     }
     cy += 24;
-    for (const line of bodyLines) {
-      if (line) diri.draw.text(line, lx, cy, innerW, 12.5, "secondary");
-      cy += line ? 19 : 10;
-    }
-    cy += 12;
+    drawMarkdownBlocks(bodyLayout.laid, lx, cy, innerW, `bd:${n.id}`, clipTop, clipBottom);
+    cy += bodyLayout.totalH + 8;
   }
 
   diri.draw.clipPop();
@@ -1025,9 +1535,9 @@ globalThis.plugin = {
     ];
     if (det && det.comment && det.comment.body) {
       const who = (det.comment.user && det.comment.user.login) || "commenter";
-      lines.push(`Latest comment (${who}): ${cleanText(det.comment.body).replace(/\s+/g, " ").slice(0, 260)}`);
+      lines.push(`Latest comment (${who}): ${plainSummary(det.comment.body).slice(0, 260)}`);
     } else if (det && det.subject && det.subject.body) {
-      lines.push(`Body: ${cleanText(det.subject.body).replace(/\s+/g, " ").slice(0, 260)}`);
+      lines.push(`Body: ${plainSummary(det.subject.body).slice(0, 260)}`);
     }
     return lines.join("\n");
   },

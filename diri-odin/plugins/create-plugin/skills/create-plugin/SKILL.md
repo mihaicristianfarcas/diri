@@ -41,7 +41,7 @@ Tell the user to open **Settings › Plugins**, click **Review** → **Allow**, 
 - `icon`: any `DiriIcon` name in `diri.d.ts`.
 - `permissions` (ask only for what you actually call):
   - `threads:read`, `threads:send`, `events:read`, `notes:read`, `schedules:read`
-  - `nav`, `url:https` (or `url:slack`, `url:linear`, `url:notion`, `url:figma`, `url:vscode`, `url:cursor`, `url:zed`)
+  - `nav`, `url:https` (or `url:slack`, `url:linear`, `url:notion`, `url:figma`, `url:vscode`, `url:cursor`, `url:zed`), `images:https` (for `diri.net.image(url)`)
   - `git:read`, `git:write`
   - `fs:read` (project files, up to 256 KB, secret files and symlinks blocked)
   - `fs:read:~/app-folder` (one named app folder, never `~/Library`, `~/.config`, `AppData`, or secret folders)

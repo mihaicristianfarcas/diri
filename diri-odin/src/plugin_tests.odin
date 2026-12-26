@@ -1103,7 +1103,7 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 		testing.expect(t, found && strings.contains(cmd.path, "SKILL.md"), "create-plugin skill exposed")
 	}
 
-	// Fake `gh` in a scratch bin dir so GitHub inbox renders notifications, issues, and comments offline.
+	// Fake `gh` in a scratch bin dir so GitHub inbox renders notifications, issues, comments, badges, and images offline.
 	when ODIN_OS != .Windows {
 		fake_bin := pjoin(b.home, "fake-bin")
 		_ = os.make_directory_all(fake_bin)
@@ -1114,7 +1114,14 @@ if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
   exit 0
 fi
 if [ "$1" = "api" ]; then
-  case "$2" in
+  shift
+  while [ "$1" = "-H" ]; do
+    shift 2
+  done
+  if [ "$1" = "-X" ]; then
+    exit 0
+  fi
+  case "$1" in
     notifications\?*|repos/cristicretu/diri/notifications\?*)
 cat << 'JSON'
 [
@@ -1178,7 +1185,8 @@ cat << 'JSON'
   "html_url": "https://github.com/cristicretu/diri/issues/1712",
   "user": {"login": "cristicretu"},
   "created_at": "2026-12-26T13:00:00Z",
-  "body": "<img alt=\"Grade A\" src=\"https://img.shields.io/badge/GRADE-A-22c55e\">\n<sub>Review · <code>863d37a</code> · <a href=\"https://example.com\">Summary</a></sub>\n---\nClicking the **back arrow** in Settings > Plugins detail view does nothing because the title bar swallows clicks before <code>settings_page_click</code> runs."
+  "body": "<img alt=\"Grade A-\" src=\"https://img.shields.io/badge/GRADE-A----22c55e\"> <img alt=\"Score 4/5\" src=\"https://img.shields.io/badge/SCORE-4/5-4d7c0f\"> <img alt=\"Impact High\" src=\"https://img.shields.io/badge/IMPACT-HIGH-ea580c\">\n<sub>Review · <code>863d37a</code> · <a href=\"https://github.com/cristicretu/diri/issues/1712\">Summary</a></sub>\n---\n### What changed\n1. **Title bar click guard** in <code>main.odin</code> now lets <code>settings_page_click</code> handle <code>back_r</code>.\n2. Added regression coverage for both **Plugins** and **Hosts**.\n\n![Repro screenshot](https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555)",
+  "body_html": "<p><img alt=\"Repro screenshot\" src=\"https://private-user-images.githubusercontent.com/123/11111111-2222-3333-4444-555555555555.png?jwt=signed\"></p>"
 }
 JSON
       exit 0 ;;
@@ -1197,9 +1205,6 @@ JSON
       exit 0 ;;
   esac
 fi
-if [ "$1" = "api" ] && [ "$2" = "-X" ]; then
-  exit 0
-fi
 exit 1
 `)
 		_ = os.chmod(fake_gh, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
@@ -1214,14 +1219,39 @@ exit 1
 	if !bench_app(&b, t, repo) do return
 	defer bench_app_end()
 
+	@(static) g_sample_png_bytes: []u8
+	when ODIN_OS != .Windows {
+		frame(&b)
+		bg := b.bg
+		sample_png := pjoin(b.home, "sample.png")
+		if diri_os_headless_render_png(fmt.ctprintf("%s", sample_png), b.qc, 320, 160, &bg[0]) {
+			if raw, rerr := os.read_entire_file_from_path(sample_png, context.allocator); rerr == nil {
+				g_sample_png_bytes = raw
+			}
+		}
+		defer {
+			delete(g_sample_png_bytes)
+			g_sample_png_bytes = nil
+			g_plugin_net_image_test_fn = nil
+		}
+		g_plugin_net_image_test_fn = proc(url: string) -> ([]u8, bool) {
+			if strings.contains(url, "private-user-images.githubusercontent.com") && len(g_sample_png_bytes) > 0 {
+				return g_sample_png_bytes, true
+			}
+			return nil, false
+		}
+	}
+
 	inbox_tab := open_plugin(t, "github-inbox")
 	if inbox_tab == nil do return
 
 	when ODIN_OS != .Windows {
 		testing.expect(t, frames_until(&b, inbox_tab, proc(inst: ^Plugin_Instance) -> bool {
-			return drawn(inst, "Back button in plugin settings") && drawn(inst, "Reproduced on macOS") && drawn(inst, "All repos") && drawn(inst, "diri 2")
-		}), "notifications, repo bar, issue body, and latest comment render")
-		testing.expect(t, !drawn(inbox_tab, "<img") && !drawn(inbox_tab, "<sub>") && !drawn(inbox_tab, "**"), "HTML and markdown noise stripped from body")
+			has_img := false
+			for &op in inst.frame.ops do if op.kind == .Image do has_img = true
+			return has_img && drawn(inst, "Grade A-") && drawn(inst, "What changed") && drawn(inst, "Reproduced on macOS") && drawn(inst, "All repos") && drawn(inst, "diri 2")
+		}), "notifications, badges, rich markdown, repo bar, and inline remote image render")
+		testing.expect(t, !drawn(inbox_tab, "<img") && !drawn(inbox_tab, "<sub>") && !drawn(inbox_tab, "**"), "HTML and raw markdown markers never leak")
 		settle(&b)
 		snap(&b, "inbox-dark")
 		g_app.dark_mode = false

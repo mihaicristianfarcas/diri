@@ -220,7 +220,7 @@ plugin_valid_version :: proc(v: string) -> bool {
 plugin_parse_permission :: proc(perm: string, out: ^Plugin_Perm_Spec) -> (ok: bool, err: string) {
 	head, _, rest := strings.partition(perm, ":")
 	switch perm {
-	case "threads:read", "threads:send", "events:read", "notes:read", "schedules:read", "nav", "git:read", "git:write", "fs:read", "skills":
+	case "threads:read", "threads:send", "events:read", "notes:read", "schedules:read", "nav", "git:read", "git:write", "fs:read", "skills", "images:https":
 	case:
 		switch head {
 		case "fs":
@@ -272,7 +272,7 @@ Plugin_Risk_Level :: enum u8 { Low, Medium, High, Blocked }
 plugin_perm_risk :: proc(perm: string) -> Plugin_Risk_Level {
 	switch perm {
 	case "fs:read": return .Medium
-	case "threads:send", "git:write", "skills": return .High
+	case "threads:send", "git:write", "skills", "images:https": return .High
 	}
 	head, _, rest := strings.partition(perm, ":")
 	switch head {
@@ -297,6 +297,7 @@ plugin_perm_say :: proc(loc: Locale, perm: string) -> string {
 	case "fs:read":        return pltr(loc, .Perm_Fs_Read)
 	case "skills":         return pltr(loc, .Perm_Skills)
 	case "url:https":      return pltr(loc, .Perm_Url_Https)
+	case "images:https":   return pltr(loc, .Perm_Images_Https)
 	}
 	head, _, rest := strings.partition(perm, ":")
 	switch head {

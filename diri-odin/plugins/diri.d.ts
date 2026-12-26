@@ -280,6 +280,11 @@ declare const diri: {
     /** A PNG, JPEG or GIF, and on a Mac a WebP, to draw or send. */
     image(path: string): Promise<DiriImage>;
   };
+  /** Load remote assets. Needs "images:https". */
+  readonly net: {
+    /** Downloads an https:// PNG, JPEG or GIF (and WebP on Mac), cached locally, to draw or send. */
+    image(url: string): Promise<DiriImage>;
+  };
   /**
    * Runs one program in the project's folder. Needs "exec:" and its name, or "git:write" for git. Fails with
    * "gh isn't installed" when there is none.

@@ -88,6 +88,7 @@ People read these as sentences before they allow the plugin, so ask only for wha
 | `exec:<program>` | Running that program. Shells, interpreters and download tools aren't possible |
 | `mcp:<server>` | Using an MCP server that is on in Diri |
 | `url:https` | Opening web pages, after a click |
+| `images:https` | Loading images from the web |
 | `url:<app>` | Opening links in `slack`, `linear`, `notion`, `figma`, `vscode`, `cursor` or `zed`, after a click |
 | `skills` | Giving agents the skills in the folder |
 
@@ -155,7 +156,7 @@ It is plain JavaScript and not a web page: there is no `document`, no `fetch`, a
 | `draw.line(x1, y1, x2, y2, width, color)` | Draws a straight line |
 | `draw.curve(x1, y1, cx1, cy1, cx2, cy2, x2, y2, width, color)` | Draws a curved line |
 | `draw.icon(x, y, size, name, color)` | Draws an icon, by its name in `diri.d.ts` |
-| `draw.image(image, x, y, w, h, radius)` | Draws a picture from `fs.image`, as large as fits. Without `h`, its height follows from its width |
+| `draw.image(image, x, y, w, h, radius)` | Draws a picture from `fs.image` or `net.image`, as large as fits. Without `h`, its height follows from its width |
 | `draw.clipPush(x, y, w, h)`, `draw.clipPop()` | Limit what is drawn between them to that area |
 
 A click on a picture opens it large, unless your plugin put something there that can be clicked. About six large pictures fit in view at once.
@@ -190,7 +191,7 @@ Colours are a name, `"#rrggbb"` or `"#rrggbbaa"`. The names are `bg`, `surface`,
 | Call | What you get | Needs |
 | --- | --- | --- |
 | `threads.list()`, `threads.active()` | Chats, or the one beside the tab | `threads:read` |
-| `threads.send(id, message, { images })` | The message is in the chat, with up to 12 pictures from `fs.image`. Write `[Image 1]` where the first belongs | `threads:send` and a click |
+| `threads.send(id, message, { images })` | The message is in the chat, with up to 8 pictures from `fs.image` or `net.image`. Write `[Image 1]` where the first belongs | `threads:send` and a click |
 | `events.list()` | The last 100, newest first | `events:read` |
 | `notes.list()` | Names and when they changed | `notes:read` |
 | `schedules.list()` | Names and when they run next | `schedules:read` |
@@ -199,6 +200,7 @@ Colours are a name, `"#rrggbb"` or `"#rrggbbaa"`. The names are `bg`, `surface`,
 | `git.branches()` | Each with `name`, `sha` and `current` | `git:read` |
 | `fs.read(path)` | A text file, up to 256 KB | `fs:read`, or `fs:read:~/<folder>` |
 | `fs.image(path)` | A PNG, JPEG or GIF to draw or send, with its size as `w` and `h` | The same |
+| `net.image(url)` | Downloads an `https://` PNG, JPEG or GIF (and WebP on Mac), cached locally, to draw or send | `images:https` |
 | `exec(program, args)` | `{ code, stdout, stderr }`. It fails with “isn't installed” when there is no such program | `exec:<program>`, or `git:write` for `git` |
 | `mcp.call(server, tool, args)` | What the tool answers | `mcp:<server>` |
 | `nav.openThread(id)`, `nav.openNote(id)` | It opens in Diri | `nav` and a click |

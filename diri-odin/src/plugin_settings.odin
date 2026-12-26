@@ -24,7 +24,7 @@ Plugin_Str :: enum {
 	Tab_Open_Settings, Turn_On, Start_Again,
 	// Permissions
 	Perm_Threads_Read, Perm_Threads_Send, Perm_Events_Read, Perm_Notes_Read, Perm_Schedules_Read, Perm_Nav, Perm_Git_Read, Perm_Git_Write,
-	Perm_Fs_Read, Perm_Fs_Folder, Perm_Skills, Perm_Url_Https, Perm_Url_App, Perm_Exec, Perm_Mcp, Perm_Server_Url, Perm_Server_Run,
+	Perm_Fs_Read, Perm_Fs_Folder, Perm_Skills, Perm_Url_Https, Perm_Images_Https, Perm_Url_App, Perm_Exec, Perm_Mcp, Perm_Server_Url, Perm_Server_Run,
 	// What the scan found
 	Find_Files, Find_No_Code, Find_Skills, Find_Not_Text, Find_Hidden_Text, Find_Builds_Code, Find_Decodes_Text, Find_Hard_To_Read, Find_Links_To, Find_Skill_Commands,
 }
@@ -83,6 +83,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Perm_Fs_Folder      = "Read what is in %s",
 		.Perm_Skills         = "Give your agents instructions",
 		.Perm_Url_Https      = "Open web pages when you click, with anything it has read in the address",
+		.Perm_Images_Https   = "Load images from the web",
 		.Perm_Url_App        = "Open links in %s when you click",
 		.Perm_Exec           = "Run %s on this computer, with everything that can do",
 		.Perm_Mcp            = "Use %s through its MCP server, with everything that can do",
@@ -151,6 +152,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Perm_Fs_Folder      = "Leer lo que hay en %s",
 		.Perm_Skills         = "Dar instrucciones a tus agentes",
 		.Perm_Url_Https      = "Abrir páginas web cuando haces clic, con cualquier cosa que haya leído en la dirección",
+		.Perm_Images_Https   = "Cargar imágenes desde la web",
 		.Perm_Url_App        = "Abrir enlaces en %s cuando haces clic",
 		.Perm_Exec           = "Ejecutar %s en este ordenador, con todo lo que eso permite",
 		.Perm_Mcp            = "Usar %s mediante su servidor MCP, con todo lo que eso permite",
@@ -219,6 +221,7 @@ PLUGIN_STRINGS := [Locale][Plugin_Str]string{
 		.Perm_Fs_Folder      = "读取 %s 中的内容",
 		.Perm_Skills         = "给你的智能体提供指令",
 		.Perm_Url_Https      = "在你点击时打开网页，网页地址可能带有它读到的任何内容",
+		.Perm_Images_Https   = "从网络加载图片",
 		.Perm_Url_App        = "在你点击时打开 %s 链接",
 		.Perm_Exec           = "在这台电脑上运行 %s，包括它能做的一切",
 		.Perm_Mcp            = "通过 MCP 服务器使用 %s，包括它能做的一切",
