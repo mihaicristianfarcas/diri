@@ -1185,7 +1185,7 @@ cat << 'JSON'
   "html_url": "https://github.com/cristicretu/diri/issues/1712",
   "user": {"login": "cristicretu"},
   "created_at": "2026-12-26T13:00:00Z",
-  "body": "<img alt=\"Grade A-\" src=\"https://img.shields.io/badge/GRADE-A----22c55e\"> <img alt=\"Score 4/5\" src=\"https://img.shields.io/badge/SCORE-4/5-4d7c0f\"> <img alt=\"Impact High\" src=\"https://img.shields.io/badge/IMPACT-HIGH-ea580c\">\n<sub>Review · <code>863d37a</code> · <a href=\"https://github.com/cristicretu/diri/issues/1712\">Summary</a></sub>\n---\n### What changed\n1. **Title bar click guard** in <code>main.odin</code> now lets <code>settings_page_click</code> handle <code>back_r</code>.\n2. Added regression coverage for both **Plugins** and **Hosts**.\n\n![Repro screenshot](https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555)",
+  "body": "<img alt=\"Grade A-\" src=\"https://img.shields.io/badge/GRADE-A----22c55e\"> <img alt=\"Score 4/5\" src=\"https://img.shields.io/badge/SCORE-4/5-4d7c0f\"> <img alt=\"Impact High\" src=\"https://img.shields.io/badge/IMPACT-HIGH-ea580c\">\n<sub>Review · <code>863d37a</code> · <a href=\"https://github.com/cristicretu/diri/issues/1712\">Summary</a></sub>\n---\n### What changed\n| Test | Where | Cause | Fix |\n| --- | --- | --- | --- |\n| <code>test_back_button</code> | macOS | Title guard swallowed clicks | Handle <code>back_r</code> first |\n| <code>test_table_layout</code> | All | Pipe rows flattened | **Real table** renderer |\n\n![Repro screenshot](https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555)",
   "body_html": "<p><img alt=\"Repro screenshot\" src=\"https://private-user-images.githubusercontent.com/123/11111111-2222-3333-4444-555555555555.png?jwt=signed\"></p>"
 }
 JSON
@@ -1196,7 +1196,7 @@ cat << 'JSON'
   "html_url": "https://github.com/cristicretu/diri/issues/1712#issuecomment-5501",
   "user": {"login": "mihai"},
   "updated_at": "2026-12-26T14:14:00Z",
-  "body": "Reproduced on macOS — affects both **Plugins** and **Hosts** subviews."
+  "body": "## Deploying diri with <img src=\"https://developers.cloudflare.com/pages/icon.png\" height=\"16\" width=\"16\"> Cloudflare Pages\n**Latest commit:** <code>0f59ff1</code>\n**Status:** Deploy successful!\n**Preview URL:** https://preview.diri.pages.dev\nReproduced on macOS — affects both **Plugins** and **Hosts** subviews."
 }
 JSON
       exit 0 ;;

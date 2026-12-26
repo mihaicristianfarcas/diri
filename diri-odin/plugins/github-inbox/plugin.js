@@ -289,7 +289,7 @@ function parseInline(raw) {
   if (!raw) return runs;
   let s = decodeEntities(
     String(raw)
-      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<img\b[^>]*>/gi, "")
       .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
         const cleanLabel = label.replace(/<[^>]+>/g, "").trim() || href;
         return `[${cleanLabel}](${href})`;
@@ -299,8 +299,8 @@ function parseInline(raw) {
       .replace(/<[^>]+>/g, "")
   );
 
-  // Tokenize `code`, **bold**, __bold__, [label](url), and plain text.
-  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\s]+\))/g;
+  // Tokenize `code`, **bold**, __bold__, [label](url), bare https:// URLs, and plain text.
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^)\s]+\)|https:\/\/[^\s<>()]+[^\s<>().,:;!?])/g;
   let last = 0;
   let m;
   const pushPlain = (txt) => {
@@ -324,11 +324,51 @@ function parseInline(raw) {
           url: url.startsWith("https://") ? url : "",
         });
       }
+    } else if (tok.startsWith("https://")) {
+      runs.push({ kind: "link", text: tok, url: tok });
     }
     last = re.lastIndex;
   }
   if (last < s.length) pushPlain(s.slice(last));
   return runs;
+}
+
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  const cells = [];
+  let cur = "";
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && s[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (ch === "`") {
+      inCode = !inCode;
+      cur += ch;
+    } else if (ch === "|" && !inCode) {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function isTableSep(line) {
+  const s = line.trim();
+  if (!s.includes("-") || !s.includes("|")) return false;
+  return /^\|?(?:\s*:?-+:?\s*\|)+\s*(?::?-+:?\s*)?\|?$/.test(s);
+}
+
+function parseImgAttrDim(tag, name) {
+  const re = new RegExp(`\\b${name}=["']?(\\d+)(?:px)?["']?`, "i");
+  const m = tag.match(re);
+  return m ? parseInt(m[1], 10) || 0 : 0;
 }
 
 function parseMarkdown(md, html) {
@@ -342,8 +382,26 @@ function parseMarkdown(md, html) {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(?:script|style)[^>]*>[\s\S]*?<\/(?:script|style)>/gi, "");
 
-  // Normalize multi-line <img ...> HTML tags onto single lines so block scanning catches them cleanly.
-  src = src.replace(/<img\b[\s\S]*?>/gi, (tag) => `\n${tag.replace(/\s+/g, " ")}\n`);
+  // Preserve <br> as real line breaks before stripping wrapper tags.
+  src = src.replace(/<br\s*\/?>/gi, "\n\n");
+
+  // Unwrap <a href="..."><img ...></a> so linked images/icons are handled cleanly.
+  src = src.replace(/<a\b[^>]*>\s*(<img\b[\s\S]*?>)\s*<\/a>/gi, "$1");
+
+  // Handle HTML <img ...>: drop tiny inline icons (<= 36px declared size or icon URLs inside text),
+  // and put badges / real images on their own lines so block scanning catches them cleanly.
+  src = src.replace(/<img\b[\s\S]*?>/gi, (tag) => {
+    const flat = tag.replace(/\s+/g, " ");
+    const srcM = flat.match(/\bsrc=["']([^"']+)["']/i);
+    const url = srcM ? decodeEntities(srcM[1]) : "";
+    const w = parseImgAttrDim(flat, "width");
+    const h = parseImgAttrDim(flat, "height");
+    if (url && isBadgeUrl(url)) return `\n${flat}\n`;
+    if ((w > 0 && w <= 36) || (h > 0 && h <= 36)) return "";
+    if (/\/(?:icon|logo|favicon|pages-icon|cloudflare)[^/]*\.(?:png|svg|webp)/i.test(url)) return "";
+    return `\n${flat}\n`;
+  });
+
   // Keep <sub>...</sub> on its own line.
   src = src.replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, (_, inner) => `\n@@SUB@@${inner.replace(/\s+/g, " ").trim()}\n`);
   // Drop wrapper tags like <picture>, <details>, <summary>, <p>, <div> while keeping inner content.
@@ -386,6 +444,24 @@ function parseMarkdown(md, html) {
       continue;
     }
 
+    // GFM pipe table: header row + separator row + body rows
+    if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      flushBadges();
+      const rawHeaders = splitTableRow(trimmed);
+      const colCount = Math.max(1, rawHeaders.length);
+      const headers = rawHeaders.map((c) => parseInline(c));
+      const rows = [];
+      i += 2;
+      while (i < lines.length && lines[i].trim().includes("|") && rows.length < 30) {
+        const rawCells = splitTableRow(lines[i]);
+        while (rawCells.length < colCount) rawCells.push("");
+        rows.push(rawCells.slice(0, colCount).map((c) => parseInline(c)));
+        i++;
+      }
+      blocks.push({ kind: "table", colCount, headers, rows, rawHeaders });
+      continue;
+    }
+
     // <sub> footnote line
     if (trimmed.startsWith("@@SUB@@")) {
       flushBadges();
@@ -401,12 +477,14 @@ function parseMarkdown(md, html) {
       const altM = trimmed.match(/\balt=["']([^"']*)["']/i);
       const url = srcM ? decodeEntities(srcM[1]) : "";
       const alt = altM ? decodeEntities(altM[1]).trim() : "";
+      const maxW = parseImgAttrDim(trimmed, "width");
+      const maxH = parseImgAttrDim(trimmed, "height");
       if (url && isBadgeUrl(url)) {
         if (alt) badgeBuf.push({ label: alt, tone: badgeTone(url, alt) });
       } else if (url.startsWith("https://")) {
         flushBadges();
         const fetchUrl = resolveSignedImageUrl(url, htmlImages, imgCounter++);
-        blocks.push({ kind: "image", alt, url, fetchUrl });
+        blocks.push({ kind: "image", alt, url, fetchUrl, maxW, maxH });
       }
       i++;
       continue;
@@ -422,7 +500,7 @@ function parseMarkdown(md, html) {
       } else {
         flushBadges();
         const fetchUrl = resolveSignedImageUrl(url, htmlImages, imgCounter++);
-        blocks.push({ kind: "image", alt, url, fetchUrl });
+        blocks.push({ kind: "image", alt, url, fetchUrl, maxW: 0, maxH: 0 });
       }
       i++;
       continue;
@@ -481,11 +559,13 @@ function parseMarkdown(md, html) {
       continue;
     }
 
-    // Paragraph (join contiguous plain lines)
+    // Paragraph (join contiguous plain lines, respecting explicit hard breaks and **Key:** lines)
     const pLines = [trimmed];
+    let prevHardBreak = /  $|\\$/.test(rawLine);
     i++;
-    while (i < lines.length) {
-      const nt = lines[i].trim();
+    while (i < lines.length && !prevHardBreak) {
+      const rawNext = lines[i];
+      const nt = rawNext.trim();
       if (
         !nt ||
         nt.startsWith("```") ||
@@ -496,11 +576,14 @@ function parseMarkdown(md, html) {
         /^#{1,6}\s+/.test(nt) ||
         nt.startsWith(">") ||
         /^[-*+]\s+/.test(nt) ||
-        /^\d+\.\s+/.test(nt)
+        /^\d+\.\s+/.test(nt) ||
+        /^\*\*[^*]+:\*\*/.test(nt) ||
+        (nt.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
       ) {
         break;
       }
       pLines.push(nt);
+      prevHardBreak = /  $|\\$/.test(rawNext);
       i++;
     }
     const runs = parseInline(pLines.join(" "));
@@ -512,7 +595,7 @@ function parseMarkdown(md, html) {
 
 function layoutRuns(runs, maxW, size, baseColor, baseStyle = "regular") {
   const lines = [];
-  if (!runs || runs.length === 0 || maxW < 40) return lines;
+  if (!runs || runs.length === 0 || maxW < 16) return lines;
   const codeSize = Math.max(10.5, size - 1);
   const codePadX = 4;
   let curLine = [];
@@ -614,15 +697,124 @@ function measureMarkdownBlocks(blocks, innerW, baseSize, baseColor) {
       let drawW = 0;
       let drawH = 0;
       if (st && st.status === "ok" && st.img && st.img.w > 0 && st.img.h > 0) {
-        const scale = Math.min(1, innerW / st.img.w, 320 / st.img.h);
-        drawW = Math.max(40, Math.round(st.img.w * scale));
-        drawH = Math.max(24, Math.round(st.img.h * scale));
+        const capW = b.maxW > 0 ? Math.min(innerW, b.maxW) : innerW;
+        const capH = b.maxH > 0 ? Math.min(320, b.maxH) : 320;
+        const scale = Math.min(1, capW / st.img.w, capH / st.img.h);
+        drawW = Math.max(24, Math.round(st.img.w * scale));
+        drawH = Math.max(20, Math.round(st.img.h * scale));
         h = drawH + 12;
       } else if (st && st.status === "err" && !b.alt) {
         h = 0;
       }
       laid.push({ b, h, st, drawW, drawH });
       totalH += h;
+    } else if (b.kind === "table") {
+      const cellSize = 11.5;
+      const cellLineH = 18;
+      const padX = 8;
+      const padY = 6;
+      const minColW = 64;
+      const stacked = innerW < b.colCount * 92;
+      if (stacked) {
+        const cards = [];
+        let h = 6;
+        for (const row of b.rows) {
+          const pairs = [];
+          let rh = 6;
+          for (let c = 0; c < b.colCount; c++) {
+            const label = (b.rawHeaders[c] || "").trim();
+            const cellRuns = row[c] || [];
+            if (cellRuns.length === 0) continue;
+            const combined = label ? [{ kind: "bold", text: `${label}: ` }, ...cellRuns] : cellRuns;
+            const lines = layoutRuns(combined, Math.max(60, innerW - 16), cellSize, baseColor);
+            const ph = lines.length * cellLineH + 3;
+            pairs.push({ lines, h: ph });
+            rh += ph;
+          }
+          rh += 8;
+          cards.push({ pairs, h: rh });
+          h += rh;
+        }
+        laid.push({ b, h: h + 8, stacked: true, cards, cellLineH });
+        totalH += h + 8;
+      } else {
+        // Compute natural column weights from actual measured widths so short columns stay compact and code fits.
+        const weights = new Array(b.colCount).fill(minColW);
+        const runsW = (rs) =>
+          rs.reduce((acc, r) => acc + Math.ceil(diri.draw.textMeasure(r.text || "", cellSize, r.kind === "code" ? "mono" : "regular")) + (r.kind === "code" ? 8 : 0), 0);
+        for (let c = 0; c < b.colCount; c++) {
+          let maxW = runsW(b.headers[c] || []);
+          for (const row of b.rows) maxW = Math.max(maxW, runsW(row[c] || []));
+          weights[c] = Math.min(260, Math.max(minColW, maxW + padX * 2 + 4));
+        }
+        const totalW = weights.reduce((a, v) => a + v, 0);
+        const colWidths = weights.map((wt) => Math.max(minColW, Math.floor((wt / totalW) * innerW)));
+        // Adjust rounding delta so sum(colWidths) === innerW without crushing any column below minColW.
+        let diff = innerW - colWidths.reduce((a, v) => a + v, 0);
+        let widest = 0;
+        for (let c = 1; c < colWidths.length; c++) if (colWidths[c] > colWidths[widest]) widest = c;
+        colWidths[widest] = Math.max(minColW, colWidths[widest] + diff);
+
+        const headCells = [];
+        let headH = 0;
+        for (let c = 0; c < b.colCount; c++) {
+          const lines = layoutRuns(b.headers[c] || [], Math.max(20, colWidths[c] - padX * 2), cellSize, "text", "semibold");
+          headCells.push(lines);
+          headH = Math.max(headH, Math.max(1, lines.length) * cellLineH + padY * 2);
+        }
+
+        const bodyRows = [];
+        let tableH = headH;
+        for (const row of b.rows) {
+          const cells = [];
+          let rh = 0;
+          for (let c = 0; c < b.colCount; c++) {
+            const lines = layoutRuns(row[c] || [], Math.max(20, colWidths[c] - padX * 2), cellSize, baseColor);
+            cells.push(lines);
+            rh = Math.max(rh, Math.max(1, lines.length) * cellLineH + padY * 2);
+          }
+          bodyRows.push({ cells, h: rh });
+          tableH += rh;
+        }
+        laid.push({ b, h: tableH + 12, stacked: false, colWidths, headCells, headH, bodyRows, padX, padY, cellLineH });
+        totalH += tableH + 12;
+      }
+    } else if (b.kind === "table") {
+      if (item.stacked) {
+        let ry = cy + 2;
+        for (let ri = 0; ri < item.cards.length; ri++) {
+          const card = item.cards[ri];
+          if (ri > 0) diri.draw.rect(lx, ry - 4, innerW, 1, "border");
+          let py = ry + 2;
+          for (let pi = 0; pi < card.pairs.length; pi++) {
+            const pair = card.pairs[pi];
+            drawInlineLines(pair.lines, lx + 4, py, item.cellLineH, `${idPrefix}:ts:${i}:${ri}:${pi}`);
+            py += pair.h;
+          }
+          ry += card.h;
+        }
+      } else {
+        const boxH = item.h - 12;
+        diri.draw.rect(lx, cy, innerW, boxH, "bg", 6, "border", 1);
+        diri.draw.rect(lx + 1, cy + 1, innerW - 2, item.headH - 1, "surface", 5);
+        diri.draw.rect(lx, cy + item.headH, innerW, 1, "border");
+        let cx = lx;
+        for (let c = 0; c < item.colWidths.length; c++) {
+          drawInlineLines(item.headCells[c], cx + item.padX, cy + item.padY, item.cellLineH, `${idPrefix}:th:${i}:${c}`);
+          cx += item.colWidths[c];
+        }
+        let ry = cy + item.headH;
+        for (let ri = 0; ri < item.bodyRows.length; ri++) {
+          const row = item.bodyRows[ri];
+          if (ri > 0) diri.draw.rect(lx, ry, innerW, 1, "border");
+          let rx = lx;
+          for (let c = 0; c < item.colWidths.length; c++) {
+            drawInlineLines(row.cells[c], rx + item.padX, ry + item.padY, item.cellLineH, `${idPrefix}:td:${i}:${ri}:${c}`);
+            rx += item.colWidths[c];
+          }
+          ry += row.h;
+        }
+      }
     } else if (b.kind === "hr") {
       laid.push({ b, h: 16 });
       totalH += 16;
@@ -724,6 +916,42 @@ function drawMarkdownBlocks(laid, lx, y0, innerW, idPrefix, clipTop, clipBottom)
         const tw = Math.min(innerW, Math.ceil(diri.draw.textMeasure(label, 12, "regular")) + 4);
         if (diri.ui.hit(hitId, lx, cy + 4, tw, 20)) diri.nav.openUrl(b.url);
         diri.draw.text(label, lx, cy + 6, tw, 12, "series-0");
+      }
+    } else if (b.kind === "table") {
+      if (item.stacked) {
+        let ry = cy + 2;
+        for (let ri = 0; ri < item.cards.length; ri++) {
+          const card = item.cards[ri];
+          if (ri > 0) diri.draw.rect(lx, ry - 4, innerW, 1, "border");
+          let py = ry + 2;
+          for (let pi = 0; pi < card.pairs.length; pi++) {
+            const pair = card.pairs[pi];
+            drawInlineLines(pair.lines, lx + 4, py, item.cellLineH, `${idPrefix}:ts:${i}:${ri}:${pi}`);
+            py += pair.h;
+          }
+          ry += card.h;
+        }
+      } else {
+        const boxH = item.h - 12;
+        diri.draw.rect(lx, cy, innerW, boxH, "bg", 6, "border", 1);
+        diri.draw.rect(lx + 1, cy + 1, innerW - 2, item.headH - 1, "surface", 5);
+        diri.draw.rect(lx, cy + item.headH, innerW, 1, "border");
+        let cx = lx;
+        for (let c = 0; c < item.colWidths.length; c++) {
+          drawInlineLines(item.headCells[c], cx + item.padX, cy + item.padY, item.cellLineH, `${idPrefix}:th:${i}:${c}`);
+          cx += item.colWidths[c];
+        }
+        let ry = cy + item.headH;
+        for (let ri = 0; ri < item.bodyRows.length; ri++) {
+          const row = item.bodyRows[ri];
+          if (ri > 0) diri.draw.rect(lx, ry, innerW, 1, "border");
+          let rx = lx;
+          for (let c = 0; c < item.colWidths.length; c++) {
+            drawInlineLines(row.cells[c], rx + item.padX, ry + item.padY, item.cellLineH, `${idPrefix}:td:${i}:${ri}:${c}`);
+            rx += item.colWidths[c];
+          }
+          ry += row.h;
+        }
       }
     } else if (b.kind === "hr") {
       diri.ui.divider(lx, cy + 6, innerW);
