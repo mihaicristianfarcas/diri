@@ -1,4 +1,4 @@
-// GitHub inbox: quiet, filterable notifications with per-org/repo muting and agent handoff.
+// GitHub inbox: quiet, filterable notifications with repo/org muting, project grouping, and agent handoff.
 
 const DIRECT_REASONS = new Set([
   "mention",
@@ -23,8 +23,12 @@ const REASON_LABELS = {
 };
 
 const MUTE_KEY = "muted_rules_v1";
+const SORT_KEY = "sort_mode_v1";
 
 let tab = "inbox"; // inbox | issues | direct | muted
+let sortMode = "recent"; // recent | repo
+let repoFilter = ""; // "" = all, otherwise full_name (lowercase)
+let currentRepo = ""; // detected from current Diri project via gh repo view
 let query = "";
 let items = [];
 let muted = []; // array of "org/*" or "owner/repo" (lowercase)
@@ -65,6 +69,11 @@ function repoName(n) {
   return (n.repository && n.repository.full_name) || "";
 }
 
+function shortRepo(full) {
+  const i = full.indexOf("/");
+  return i >= 0 ? full.slice(i + 1) : full;
+}
+
 function orgOf(repo) {
   const i = repo.indexOf("/");
   return i > 0 ? repo.slice(0, i) : "";
@@ -85,11 +94,15 @@ function isMuted(n) {
   return Boolean(matchingMuteRule(repoName(n)));
 }
 
-async function loadMuted() {
+async function loadPrefs() {
   try {
     const saved = await diri.storage.get(MUTE_KEY);
     if (Array.isArray(saved)) {
       muted = saved.filter((s) => typeof s === "string" && s.length > 0);
+    }
+    const savedSort = await diri.storage.get(SORT_KEY);
+    if (savedSort === "repo" || savedSort === "recent") {
+      sortMode = savedSort;
     }
   } catch {}
 }
@@ -100,11 +113,19 @@ async function saveMuted() {
   } catch {}
 }
 
+async function toggleSortMode() {
+  sortMode = sortMode === "repo" ? "recent" : "repo";
+  try {
+    await diri.storage.set(SORT_KEY, sortMode);
+  } catch {}
+}
+
 async function addMuteRule(rule) {
   const low = rule.toLowerCase();
   if (!low || muted.includes(low)) return;
   muted = [...muted, low];
   await saveMuted();
+  if (repoFilter && matchingMuteRule(repoFilter)) repoFilter = "";
   flash(`Muted ${low}`);
   ensureValidSelection();
 }
@@ -161,20 +182,52 @@ function dotColor(n) {
   return "muted";
 }
 
+function decodeEntities(s) {
+  return s
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&middot;/gi, "·");
+}
+
 function cleanText(raw) {
   if (!raw) return "";
-  return String(raw)
-    .replace(/\r\n/g, "\n")
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/```[\s\S]*?```/g, (m) => {
-      const inner = m.replace(/^```[^\n]*\n?/, "").replace(/\n?```$/, "").trim();
-      return inner ? `\n${inner}\n` : "";
-    })
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/^[#>*\s]+/gm, (m) => (m.includes("#") ? "" : m))
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  let s = String(raw).replace(/\r\n/g, "\n");
+  // Drop HTML comments, images, pictures, svgs, and script/style blocks.
+  s = s.replace(/<!--[\s\S]*?-->/g, "");
+  s = s.replace(/<(?:script|style|svg|picture)[^>]*>[\s\S]*?<\/(?:script|style|svg|picture)>/gi, "");
+  s = s.replace(/<img\b[^>]*>/gi, "");
+  s = s.replace(/<source\b[^>]*>/gi, "");
+  // Keep readable inner text for links, headings, block elements, and inline tags.
+  s = s.replace(/<br\s*\/?>/gi, "\n");
+  s = s.replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote|section|summary|details)>/gi, "\n");
+  s = s.replace(/<(?:p|div|h[1-6]|blockquote|section|details)\b[^>]*>/gi, "\n");
+  s = s.replace(/<li\b[^>]*>/gi, "\n- ");
+  s = s.replace(/<[^>]+>/g, "");
+  s = decodeEntities(s);
+
+  // Clean Markdown syntax while preserving structure.
+  s = s.replace(/```[^\n]*\n?([\s\S]*?)```/g, (_, inner) => {
+    const trimmed = inner.trim();
+    return trimmed ? `\n${trimmed}\n` : "";
+  });
+  s = s.replace(/!\[[^\]]*\]\([^)]+\)/g, "");
+  s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  s = s.replace(/`([^`\n]+)`/g, "$1");
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+  s = s.replace(/__([^_\n]+)__/g, "$1");
+  s = s.replace(/~~([^~\n]+)~~/g, "$1");
+  s = s.replace(/^[ \t]*[-*_]{3,}[ \t]*$/gm, "");
+  s = s.replace(/^[ \t]*#{1,6}[ \t]+(.+)$/gm, "\n$1\n");
+  s = s.replace(/^[ \t]*>[ \t]?/gm, "");
+  s = s.replace(/[ \t]+$/gm, "");
+  s = s.replace(/\n{3,}/g, "\n\n");
+  return s.trim();
 }
 
 function wrapLines(text, maxW, size, style, maxLines) {
@@ -208,17 +261,58 @@ function wrapLines(text, maxW, size, style, maxLines) {
   return out;
 }
 
-function visibleItems() {
-  const q = query.trim().toLowerCase();
+function tabItems() {
   return items.filter((n) => {
     const m = isMuted(n);
-    if (tab === "muted") {
-      if (!m) return false;
-    } else {
-      if (m) return false;
-      if (tab === "issues" && (!n.subject || n.subject.type !== "Issue")) return false;
-      if (tab === "direct" && !DIRECT_REASONS.has(n.reason)) return false;
-    }
+    if (tab === "muted") return m;
+    if (m) return false;
+    if (tab === "issues" && (!n.subject || n.subject.type !== "Issue")) return false;
+    if (tab === "direct" && !DIRECT_REASONS.has(n.reason)) return false;
+    return true;
+  });
+}
+
+// Repos available to filter on in the current tab, with current Diri project pinned first.
+function repoChoices() {
+  const counts = {};
+  const newest = {};
+  for (const n of tabItems()) {
+    const r = repoName(n);
+    if (!r) continue;
+    const low = r.toLowerCase();
+    counts[low] = (counts[low] || 0) + 1;
+    const ts = Date.parse(n.updated_at || "") || 0;
+    if (!newest[low] || ts > newest[low]) newest[low] = ts;
+  }
+  const curLow = currentRepo.toLowerCase();
+  if (curLow && tab !== "muted" && !matchingMuteRule(curLow) && !(curLow in counts)) {
+    counts[curLow] = 0;
+    newest[curLow] = 0;
+  }
+  const list = Object.keys(counts).map((low) => {
+    const match = items.find((n) => repoName(n).toLowerCase() === low);
+    const full = match ? repoName(match) : currentRepo;
+    return {
+      low,
+      full,
+      short: shortRepo(full),
+      count: counts[low],
+      newest: newest[low] || 0,
+      isCurrent: low === curLow,
+    };
+  });
+  list.sort((a, b) => {
+    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+    if (b.count !== a.count) return b.count - a.count;
+    return b.newest - a.newest;
+  });
+  return list;
+}
+
+function visibleItems() {
+  const q = query.trim().toLowerCase();
+  return tabItems().filter((n) => {
+    if (repoFilter && repoName(n).toLowerCase() !== repoFilter) return false;
     if (!q) return true;
     const title = ((n.subject && n.subject.title) || "").toLowerCase();
     const repo = repoName(n).toLowerCase();
@@ -227,13 +321,56 @@ function visibleItems() {
   });
 }
 
-function currentItem() {
+// Flat display rows: either plain items or repo-grouped headers + items.
+function displayRows() {
   const list = visibleItems();
+  if (sortMode !== "repo" || repoFilter) {
+    return list.map((n) => ({ kind: "item", item: n }));
+  }
+  const groups = new Map();
+  for (const n of list) {
+    const r = repoName(n) || "Other";
+    const low = r.toLowerCase();
+    if (!groups.has(low)) {
+      groups.set(low, { repo: r, low, items: [], hasDirect: false, newest: 0 });
+    }
+    const g = groups.get(low);
+    g.items.push(n);
+    if (DIRECT_REASONS.has(n.reason) || (n.subject && n.subject.type === "Issue")) {
+      g.hasDirect = true;
+    }
+    const ts = Date.parse(n.updated_at || "") || 0;
+    if (ts > g.newest) g.newest = ts;
+  }
+  const curLow = currentRepo.toLowerCase();
+  const ordered = Array.from(groups.values()).sort((a, b) => {
+    const aCur = curLow && a.low === curLow;
+    const bCur = curLow && b.low === curLow;
+    if (aCur !== bCur) return aCur ? -1 : 1;
+    if (a.hasDirect !== b.hasDirect) return a.hasDirect ? -1 : 1;
+    return b.newest - a.newest;
+  });
+  const rows = [];
+  for (const g of ordered) {
+    rows.push({ kind: "group", repo: g.repo, count: g.items.length });
+    for (const n of g.items) rows.push({ kind: "item", item: n });
+  }
+  return rows;
+}
+
+function orderedVisibleItems() {
+  return displayRows()
+    .filter((r) => r.kind === "item")
+    .map((r) => r.item);
+}
+
+function currentItem() {
+  const list = orderedVisibleItems();
   return list.find((n) => n.id === selectedId) || list[0] || null;
 }
 
 function ensureValidSelection() {
-  const list = visibleItems();
+  const list = orderedVisibleItems();
   if (!list.some((n) => n.id === selectedId)) {
     selectedId = list[0] ? list[0].id : "";
     if (!selectedId) detailOpen = false;
@@ -247,6 +384,20 @@ async function refreshChat() {
   } catch {
     activeChat = null;
   }
+}
+
+async function detectProjectRepo() {
+  try {
+    const r = await diri.exec("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"]);
+    if (r.code === 0 && r.stdout) {
+      const name = r.stdout.trim();
+      if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) {
+        currentRepo = name;
+        return;
+      }
+    }
+  } catch {}
+  currentRepo = "";
 }
 
 async function loadDetail(n, force = false) {
@@ -285,28 +436,36 @@ async function loadNotifications(keepDetail = true) {
   const seq = ++loadSeq;
   loading = true;
   errorMsg = "";
-  await refreshChat();
+  await Promise.all([refreshChat(), detectProjectRepo()]);
+  if (seq !== loadSeq) return;
+
   try {
     const collected = [];
     const seen = new Set();
-    for (let page = 1; page <= 3; page++) {
-      const r = await diri.exec("gh", ["api", `notifications?all=false&per_page=50&page=${page}`]);
-      if (seq !== loadSeq) return;
-      if (r.code !== 0) {
-        if (page === 1) {
-          const err = (r.stderr || "").trim();
-          items = [];
-          if (err.includes("gh auth login") || err.includes("not logged") || err.includes("401")) {
-            errorMsg = "Sign in with gh auth login in a terminal to load notifications.";
-          } else {
-            errorMsg = err.split("\n")[0] || "Couldn't load notifications.";
-          }
-          loading = false;
-          return;
-        }
-        break;
+
+    // Fetch current project repo's notifications directly so noisy orgs can never push it off page 1.
+    const repoReq = currentRepo
+      ? diri.exec("gh", ["api", `repos/${currentRepo}/notifications?all=false&per_page=50`]).catch(() => null)
+      : Promise.resolve(null);
+
+    const firstReq = diri.exec("gh", ["api", "notifications?all=false&per_page=50&page=1"]);
+    const [repoRes, firstRes] = await Promise.all([repoReq, firstReq]);
+    if (seq !== loadSeq) return;
+
+    if (firstRes.code !== 0) {
+      const err = (firstRes.stderr || "").trim();
+      items = [];
+      if (err.includes("gh auth login") || err.includes("not logged") || err.includes("401")) {
+        errorMsg = "Sign in with gh auth login in a terminal to load notifications.";
+      } else {
+        errorMsg = err.split("\n")[0] || "Couldn't load notifications.";
       }
-      const parsed = JSON.parse(r.stdout || "[]");
+      loading = false;
+      return;
+    }
+
+    const addBatch = (raw) => {
+      const parsed = JSON.parse(raw || "[]");
       const batch = Array.isArray(parsed) ? parsed : [];
       for (const n of batch) {
         if (n && n.id && !seen.has(n.id)) {
@@ -314,10 +473,32 @@ async function loadNotifications(keepDetail = true) {
           collected.push(n);
         }
       }
-      // Keep paginating up to 3 pages if muted repos/orgs ate most of the first page.
-      const unmutedCount = collected.filter((n) => !isMuted(n)).length;
-      if (batch.length < 50 || unmutedCount >= 20) break;
+      return batch.length;
+    };
+
+    const firstLen = addBatch(firstRes.stdout);
+    if (repoRes && repoRes.code === 0) {
+      try {
+        addBatch(repoRes.stdout);
+      } catch {}
     }
+
+    // Keep paginating up to 3 pages if muted orgs/repos ate most of page 1.
+    if (firstLen >= 50) {
+      for (let page = 2; page <= 3; page++) {
+        const unmutedCount = collected.filter((n) => !isMuted(n)).length;
+        if (unmutedCount >= 20) break;
+        const r = await diri.exec("gh", ["api", `notifications?all=false&per_page=50&page=${page}`]);
+        if (seq !== loadSeq) return;
+        if (r.code !== 0) break;
+        const got = addBatch(r.stdout);
+        if (got < 50) break;
+      }
+    }
+
+    // Keep newest first across merged sources.
+    collected.sort((a, b) => (Date.parse(b.updated_at || "") || 0) - (Date.parse(a.updated_at || "") || 0));
+
     items = collected;
     if (!keepDetail) detailCache = {};
     loading = false;
@@ -337,11 +518,10 @@ async function loadNotifications(keepDetail = true) {
 
 async function markDone(n) {
   if (!n || !/^\d+$/.test(String(n.id))) return;
-  const listBefore = visibleItems();
+  const listBefore = orderedVisibleItems();
   const idx = listBefore.findIndex((x) => x.id === n.id);
-  // Optimistic removal so triage feels instant.
   items = items.filter((x) => x.id !== n.id);
-  const listAfter = visibleItems();
+  const listAfter = orderedVisibleItems();
   if (listAfter.length > 0) {
     const next = listAfter[Math.min(idx, listAfter.length - 1)];
     selectedId = next.id;
@@ -404,7 +584,7 @@ function drawHeader(w) {
       diri.draw.text(tag, x + 64, 15, Math.max(40, w - pad - x - 64), 12, "muted", "regular", "right");
     }
     diri.draw.rect(0, 44, w, 1, "border");
-    return;
+    return 45;
   }
 
   const tabs = [
@@ -419,6 +599,7 @@ function drawHeader(w) {
     if (diri.ui.tab(`tab:${t.id}`, t.label, x, 9, tw, 26, tab === t.id)) {
       if (tab !== t.id) {
         tab = t.id;
+        repoFilter = "";
         ensureValidSelection();
       }
     }
@@ -432,9 +613,24 @@ function drawHeader(w) {
   }
   diri.draw.icon(refX + 7, 15, 14, "refresh-cw-01", loading ? "muted" : "secondary");
 
-  const searchW = Math.min(200, refX - x - 12);
-  if (searchW >= 100) {
-    const inp = diri.ui.input("search", "Filter", refX - searchW - 8, 9, searchW, 26);
+  let rightEdge = refX - 6;
+
+  // Group-by-repo sort toggle when viewing all repos.
+  if (!repoFilter) {
+    const sortLabel = sortMode === "repo" ? "By repo" : "Recent";
+    const sortW = Math.ceil(diri.draw.textMeasure(sortLabel, 12, "regular")) + 20;
+    if (rightEdge - sortW > x + 8) {
+      const sortX = rightEdge - sortW;
+      if (diri.ui.button("sort-mode", sortLabel, sortX, 9, sortW, 26, sortMode === "repo" ? "secondary" : "ghost")) {
+        toggleSortMode();
+      }
+      rightEdge = sortX - 6;
+    }
+  }
+
+  const searchW = Math.min(190, rightEdge - x - 8);
+  if (searchW >= 96) {
+    const inp = diri.ui.input("search", "Filter", rightEdge - searchW, 9, searchW, 26);
     if (inp.changed) {
       query = inp.value;
       ensureValidSelection();
@@ -442,10 +638,38 @@ function drawHeader(w) {
   }
 
   diri.draw.rect(0, 44, w, 1, "border");
+
+  // Slim project/repo filter bar when multiple repos (or current project repo) exist.
+  const repos = repoChoices();
+  if (repos.length > 1 || (repos.length === 1 && currentRepo)) {
+    let rx = pad;
+    const maxX = w - pad;
+    const allW = Math.ceil(diri.draw.textMeasure("All repos", 11.5, "regular")) + 16;
+    if (diri.ui.tab("repo:all", "All repos", rx, 50, allW, 24, repoFilter === "")) {
+      if (repoFilter !== "") {
+        repoFilter = "";
+        ensureValidSelection();
+      }
+    }
+    rx += allW + 4;
+    for (const rc of repos) {
+      const label = rc.count > 0 ? `${rc.short} ${rc.count}` : rc.short;
+      const rw = Math.ceil(diri.draw.textMeasure(label, 11.5, "regular")) + 16;
+      if (rx + rw > maxX) break;
+      if (diri.ui.tab(`repo:${rc.low}`, label, rx, 50, rw, 24, repoFilter === rc.low)) {
+        repoFilter = repoFilter === rc.low ? "" : rc.low;
+        ensureValidSelection();
+      }
+      rx += rw + 4;
+    }
+    diri.draw.rect(0, 80, w, 1, "border");
+    return 81;
+  }
+
+  return 45;
 }
 
 function drawList(x, y, w, h, narrow) {
-  const list = visibleItems();
   if (loading && items.length === 0) {
     diri.draw.text("Loading notifications…", x + 16, y + 20, w - 32, 13, "muted");
     return;
@@ -480,9 +704,11 @@ function drawList(x, y, w, h, narrow) {
     listH = Math.max(0, h - (listY - y));
   }
 
-  if (list.length === 0) {
+  const rows = displayRows();
+  if (rows.length === 0) {
     let empty = "All caught up.";
     if (query.trim()) empty = "No matching notifications.";
+    else if (repoFilter) empty = `No unread notifications for ${shortRepo(repoFilter)}.`;
     else if (tab === "issues") empty = "No unread issues.";
     else if (tab === "direct") empty = "No direct mentions or review requests.";
     else if (tab === "muted") empty = "No unread notifications in muted repos.";
@@ -490,46 +716,73 @@ function drawList(x, y, w, h, narrow) {
     return;
   }
 
+  const groupH = 30;
   const rowH = 54;
-  const contentH = list.length * rowH + 16;
+  let contentH = 16;
+  for (const r of rows) contentH += r.kind === "group" ? groupH : rowH;
+
   const top = listY + 8 - diri.ui.scroll(x, listY, w, listH, contentH);
   diri.draw.clipPush(x, listY, w, listH);
 
   const cur = currentItem();
-  for (let i = 0; i < list.length; i++) {
-    const n = list[i];
-    const ry = top + i * rowH;
-    if (ry + rowH < listY || ry > listY + listH) continue;
-    const isSel = cur && cur.id === n.id;
-    const r = diri.ui.row(`notif:${n.id}`, x + 8, ry, w - 16, rowH - 2, isSel);
-    if (r & 1) {
-      selectedId = n.id;
-      if (narrow) detailOpen = true;
-      loadDetail(n);
-    }
-
-    diri.draw.rect(x + 18, ry + 15, 7, 7, dotColor(n), 3.5);
-
-    const hovered = Boolean(r & 2);
-    const doneW = hovered ? 52 : 0;
-    const when = ago(n.updated_at, true);
-    const whenW = hovered ? 0 : Math.ceil(diri.draw.textMeasure(when, 11, "tabular")) + 8;
-    const titleX = x + 34;
-    const rightReserve = Math.max(doneW, whenW);
-    const titleW = Math.max(40, w - 34 - rightReserve - 18);
-
-    const title = (n.subject && n.subject.title) || "(untitled)";
-    diri.draw.text(title, titleX, ry + 9, titleW, 13, "text", "medium");
-    if (hovered) {
-      if (diri.ui.button(`rowdone:${n.id}`, "Done", x + w - 16 - doneW, ry + 13, doneW, 24, "secondary")) {
-        markDone(n);
+  let ry = top;
+  for (let i = 0; i < rows.length; i++) {
+    const entry = rows[i];
+    if (entry.kind === "group") {
+      if (ry + groupH >= listY && ry <= listY + listH) {
+        const gh = diri.ui.row(`grp:${entry.repo}`, x + 8, ry, w - 16, groupH - 2, false);
+        const hovered = Boolean(gh & 2);
+        const muteW = hovered && tab !== "muted" ? 50 : 0;
+        diri.draw.text(entry.repo, x + 18, ry + 8, Math.max(40, w - 36 - muteW), 11.5, "secondary", "medium");
+        if (muteW > 0) {
+          if (diri.ui.button(`gmute:${entry.repo}`, "Mute", x + w - 16 - muteW, ry + 3, muteW, 22, "ghost")) {
+            addMuteRule(entry.repo);
+          }
+        } else {
+          const cnt = String(entry.count);
+          const cw = Math.ceil(diri.draw.textMeasure(cnt, 11, "tabular")) + 6;
+          diri.draw.text(cnt, x + w - 18 - cw, ry + 8, cw, 11, "muted", "tabular", "right");
+        }
       }
-    } else {
-      diri.draw.text(when, x + w - 16 - whenW, ry + 11, whenW, 11, "muted", "tabular", "right");
+      ry += groupH;
+      continue;
     }
 
-    const meta = [repoName(n), typeLabel(n), reasonLabel(n)].filter(Boolean).join(" · ");
-    diri.draw.text(meta, titleX, ry + 30, Math.max(40, w - 34 - (hovered ? doneW + 10 : 18)), 11.5, "muted");
+    const n = entry.item;
+    if (ry + rowH >= listY && ry <= listY + listH) {
+      const isSel = cur && cur.id === n.id;
+      const r = diri.ui.row(`notif:${n.id}`, x + 8, ry, w - 16, rowH - 2, isSel);
+      if (r & 1) {
+        selectedId = n.id;
+        if (narrow) detailOpen = true;
+        loadDetail(n);
+      }
+
+      diri.draw.rect(x + 18, ry + 15, 7, 7, dotColor(n), 3.5);
+
+      const hovered = Boolean(r & 2);
+      const doneW = hovered ? 52 : 0;
+      const when = ago(n.updated_at, true);
+      const whenW = hovered ? 0 : Math.ceil(diri.draw.textMeasure(when, 11, "tabular")) + 8;
+      const titleX = x + 34;
+      const rightReserve = Math.max(doneW, whenW);
+      const titleW = Math.max(40, w - 34 - rightReserve - 18);
+
+      const title = (n.subject && n.subject.title) || "(untitled)";
+      diri.draw.text(title, titleX, ry + 9, titleW, 13, "text", "medium");
+      if (hovered) {
+        if (diri.ui.button(`rowdone:${n.id}`, "Done", x + w - 16 - doneW, ry + 13, doneW, 24, "secondary")) {
+          markDone(n);
+        }
+      } else {
+        diri.draw.text(when, x + w - 16 - whenW, ry + 11, whenW, 11, "muted", "tabular", "right");
+      }
+
+      const showRepo = sortMode !== "repo" && !repoFilter;
+      const meta = [showRepo ? repoName(n) : "", typeLabel(n), reasonLabel(n)].filter(Boolean).join(" · ");
+      diri.draw.text(meta, titleX, ry + 30, Math.max(40, w - 34 - (hovered ? doneW + 10 : 18)), 11.5, "muted");
+    }
+    ry += rowH;
   }
 
   diri.draw.clipPop();
@@ -539,7 +792,7 @@ function drawDetail(x, y, w, h) {
   const n = currentItem();
   if (!n) {
     if (!loading && !errorMsg) {
-      const msg = visibleItems().length === 0 ? "" : "Select a notification.";
+      const msg = orderedVisibleItems().length === 0 ? "" : "Select a notification.";
       if (msg) diri.draw.text(msg, x + 20, y + 20, w - 40, 13, "muted");
     }
     return;
@@ -556,17 +809,49 @@ function drawDetail(x, y, w, h) {
   const titleLines = wrapLines(title, innerW, 15, "semibold", 3);
   const commentLines =
     det && det.comment && det.comment.body
-      ? wrapLines(cleanText(det.comment.body), innerW, 12.5, "regular", 14)
+      ? wrapLines(cleanText(det.comment.body), innerW, 12.5, "regular", 24)
       : [];
   const bodyLines =
     det && det.subject && det.subject.body
-      ? wrapLines(cleanText(det.subject.body), innerW, 12.5, "regular", 24)
+      ? wrapLines(cleanText(det.subject.body), innerW, 12.5, "regular", 60)
       : [];
 
-  let estH = 120 + titleLines.length * 22;
-  if (commentLines.length) estH += 56 + commentLines.length * 19;
-  if (bodyLines.length) estH += 56 + bodyLines.length * 19;
-  if (det && det.loading) estH += 36;
+  const actions = [];
+  if (activeChat) {
+    actions.push({ id: `send:${n.id}`, label: "Send to chat", variant: "primary", onClick: () => sendToChat(n) });
+  }
+  actions.push({ id: `done:${n.id}`, label: "Done", variant: activeChat ? "outline" : "secondary", onClick: () => markDone(n) });
+  actions.push({ id: `open:${n.id}`, label: "Open on GitHub", variant: "outline", onClick: () => diri.nav.openUrl(webUrl(n, det)) });
+  if (rule) {
+    actions.push({ id: `unmute-d:${n.id}`, label: `Unmute ${rule}`, variant: "ghost", onClick: () => removeMuteRule(rule) });
+  } else {
+    if (repo) {
+      actions.push({ id: `muterepo:${n.id}`, label: "Mute repo", variant: "ghost", onClick: () => addMuteRule(repo) });
+    }
+    if (org) {
+      actions.push({ id: `muteorg:${n.id}`, label: `Mute ${org}/*`, variant: "ghost", onClick: () => addMuteRule(`${org}/*`) });
+    }
+  }
+
+  let actionRows = 1;
+  {
+    let bx = 0;
+    for (const act of actions) {
+      const bw = Math.ceil(diri.draw.textMeasure(act.label, 12.5, act.variant === "primary" ? "medium" : "regular")) + 24;
+      if (bx + bw > innerW && bx > 0) {
+        bx = 0;
+        actionRows++;
+      }
+      bx += bw + 8;
+    }
+  }
+
+  const linesH = (lines) => lines.reduce((acc, l) => acc + (l ? 19 : 10), 0);
+  let estH = 92 + titleLines.length * 22 + actionRows * 34;
+  if (notice) estH += 22;
+  if (det && (det.loading || det.err)) estH += 40;
+  if (commentLines.length) estH += 50 + linesH(commentLines);
+  if (bodyLines.length) estH += 50 + linesH(bodyLines);
 
   const top = y + 16 - diri.ui.scroll(x, y, w, h, estH);
   diri.draw.clipPush(x, y, w, h);
@@ -602,23 +887,6 @@ function drawDetail(x, y, w, h) {
   cy += 24;
 
   // Action row (wraps cleanly in narrow splits)
-  const actions = [];
-  if (activeChat) {
-    actions.push({ id: `send:${n.id}`, label: "Send to chat", variant: "primary", onClick: () => sendToChat(n) });
-  }
-  actions.push({ id: `done:${n.id}`, label: "Done", variant: activeChat ? "outline" : "secondary", onClick: () => markDone(n) });
-  actions.push({ id: `open:${n.id}`, label: "Open on GitHub", variant: "outline", onClick: () => diri.nav.openUrl(webUrl(n, det)) });
-  if (rule) {
-    actions.push({ id: `unmute-d:${n.id}`, label: `Unmute ${rule}`, variant: "ghost", onClick: () => removeMuteRule(rule) });
-  } else {
-    if (repo) {
-      actions.push({ id: `muterepo:${n.id}`, label: "Mute repo", variant: "ghost", onClick: () => addMuteRule(repo) });
-    }
-    if (org) {
-      actions.push({ id: `muteorg:${n.id}`, label: `Mute ${org}/*`, variant: "ghost", onClick: () => addMuteRule(`${org}/*`) });
-    }
-  }
-
   let bx = lx;
   for (const act of actions) {
     const bw = Math.ceil(diri.draw.textMeasure(act.label, 12.5, act.variant === "primary" ? "medium" : "regular")) + 24;
@@ -689,8 +957,12 @@ function drawDetail(x, y, w, h) {
 
 globalThis.plugin = {
   async init() {
-    await loadMuted();
+    await loadPrefs();
     diri.on("shown", () => loadNotifications(true));
+    diri.on("project", () => {
+      repoFilter = "";
+      loadNotifications(true);
+    });
     diri.on("threads", () => refreshChat());
     setInterval(() => {
       if (!loading) loadNotifications(true);
@@ -700,8 +972,7 @@ globalThis.plugin = {
 
   render(view) {
     const { w, h } = view;
-    drawHeader(w);
-    const bodyY = 45;
+    const bodyY = drawHeader(w);
     const bodyH = Math.max(0, h - bodyY);
     const narrow = w < 640;
 
@@ -718,7 +989,7 @@ globalThis.plugin = {
   },
 
   key(ev) {
-    const list = visibleItems();
+    const list = orderedVisibleItems();
     if (ev.key === "Escape" && detailOpen) {
       detailOpen = false;
       return;

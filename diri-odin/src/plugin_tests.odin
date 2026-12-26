@@ -1109,9 +1109,13 @@ test_plugins_that_come_with_diri :: proc(t: ^testing.T) {
 		_ = os.make_directory_all(fake_bin)
 		fake_gh := pjoin(fake_bin, "gh")
 		_ = os.write_entire_file_from_string(fake_gh, `#!/bin/sh
+if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
+  echo "cristicretu/diri"
+  exit 0
+fi
 if [ "$1" = "api" ]; then
   case "$2" in
-    notifications\?*)
+    notifications\?*|repos/cristicretu/diri/notifications\?*)
 cat << 'JSON'
 [
   {
@@ -1174,7 +1178,7 @@ cat << 'JSON'
   "html_url": "https://github.com/cristicretu/diri/issues/1712",
   "user": {"login": "cristicretu"},
   "created_at": "2026-12-26T13:00:00Z",
-  "body": "Clicking the back arrow in Settings > Plugins detail view does nothing because the title bar swallows clicks before settings_page_click runs."
+  "body": "<img alt=\"Grade A\" src=\"https://img.shields.io/badge/GRADE-A-22c55e\">\n<sub>Review · <code>863d37a</code> · <a href=\"https://example.com\">Summary</a></sub>\n---\nClicking the **back arrow** in Settings > Plugins detail view does nothing because the title bar swallows clicks before <code>settings_page_click</code> runs."
 }
 JSON
       exit 0 ;;
@@ -1184,7 +1188,7 @@ cat << 'JSON'
   "html_url": "https://github.com/cristicretu/diri/issues/1712#issuecomment-5501",
   "user": {"login": "mihai"},
   "updated_at": "2026-12-26T14:14:00Z",
-  "body": "Reproduced on macOS — affects both Plugins and Hosts subviews."
+  "body": "Reproduced on macOS — affects both **Plugins** and **Hosts** subviews."
 }
 JSON
       exit 0 ;;
@@ -1215,8 +1219,9 @@ exit 1
 
 	when ODIN_OS != .Windows {
 		testing.expect(t, frames_until(&b, inbox_tab, proc(inst: ^Plugin_Instance) -> bool {
-			return drawn(inst, "Back button in plugin settings") && drawn(inst, "Reproduced on macOS") && drawn(inst, "Mute cristicretu/*")
-		}), "notifications, issue body, and latest comment render")
+			return drawn(inst, "Back button in plugin settings") && drawn(inst, "Reproduced on macOS") && drawn(inst, "All repos") && drawn(inst, "diri 2")
+		}), "notifications, repo bar, issue body, and latest comment render")
+		testing.expect(t, !drawn(inbox_tab, "<img") && !drawn(inbox_tab, "<sub>") && !drawn(inbox_tab, "**"), "HTML and markdown noise stripped from body")
 		settle(&b)
 		snap(&b, "inbox-dark")
 		g_app.dark_mode = false
